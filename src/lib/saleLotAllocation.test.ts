@@ -3,6 +3,7 @@ import type { InventoryLot, Product } from "../context/ERPContext"
 import {
   allocateSaleLots,
   calculateLotSaleTotals,
+  getSaleablePackageCount,
 } from "./saleLotAllocation"
 
 const product: Product = {
@@ -361,6 +362,19 @@ describe("sale lot allocation", () => {
     expect(result.lines.map((line) => line.lotId)).toEqual(["month-valid-lot"])
     expect(result.updatedLots.find((lot) => lot.id === "expired-lot")?.quantity).toBe(4)
     expect(result.updatedLots.find((lot) => lot.id === "month-valid-lot")?.quantity).toBe(1)
+  })
+
+  it("counts complete selling units per warehouse and excludes expired stock", () => {
+    const inventory: InventoryLot[] = [
+      { ...lots[0], id: "warehouse-a-1", quantity: 9, warehouseId: "a", expiry: "2028-01-01" },
+      { ...lots[0], id: "warehouse-a-2", quantity: 12, warehouseId: "a", expiry: "2028-02-01" },
+      { ...lots[0], id: "warehouse-b", quantity: 100, warehouseId: "b", expiry: "2028-03-01" },
+      { ...lots[0], id: "warehouse-a-expired", quantity: 100, warehouseId: "a", expiry: "2020-01-01" },
+    ]
+    expect(getSaleablePackageCount(inventory, product.id, "a", 10)).toBe(1)
+    expect(getSaleablePackageCount(inventory, product.id, "b", 10)).toBe(10)
+    expect(getSaleablePackageCount(inventory, product.id, "missing", 1)).toBe(0)
+    expect(getSaleablePackageCount(inventory, product.id, "a", 0)).toBe(0)
   })
 
 })
