@@ -3180,8 +3180,19 @@ export function ERPProvider({
     const current = (store.supplierInvoices ?? []).find((item) => item.id === id)
     if (!current) throw new Error("Supplier invoice not found.")
     const updated = applySupplierInvoicePayment(current, input)
+    const paidRatio = current.amount > 0 ? updated.paidAmount / current.amount : 0
+    const nextPurchases = (store.purchases ?? []).map((purchase) => {
+      if (!current.purchaseIds.includes(purchase.id)) return purchase
+      const paidAmount = Math.round((purchase.total * paidRatio + Number.EPSILON) * 100) / 100
+      return {
+        ...purchase,
+        paidAmount,
+        outstandingAmount: Math.max(0, Math.round((purchase.total - paidAmount + Number.EPSILON) * 100) / 100),
+      }
+    })
     persistStore({
       ...store,
+      purchases: nextPurchases,
       supplierInvoices: (store.supplierInvoices ?? []).map((item) => item.id === id ? updated : item),
     })
     return updated
