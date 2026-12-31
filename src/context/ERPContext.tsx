@@ -37,7 +37,7 @@ import { ERP_UNITS_EVENT } from "../lib/erpUnits"
 import { PRODUCT_CATEGORIES_EVENT } from "../lib/productCategories"
 import { isBuiltInDemoProduct, removeBuiltInDemoData } from "../lib/demoDataCleanup"
 import { ERP_SUPPLIERS_STORAGE_KEY } from "../lib/erpStorageKeys"
-import { linkPurchasesToSuppliers, normalizeSupplierRecords, validateSupplierInput, type Supplier, type SupplierInput } from "../lib/supplierManagement"
+import { linkPurchasesToSuppliers, mergeImportedSuppliers, normalizeSupplierRecords, validateSupplierInput, type Supplier, type SupplierInput, type SupplierImportRecord } from "../lib/supplierManagement"
 import { applySupplierInvoicePayment, buildSupplierInvoice, type CreateSupplierInvoiceInput, type RecordSupplierInvoicePaymentInput, type SupplierInvoice } from "../lib/supplierInvoices"
 export type { Supplier } from "../lib/supplierManagement"
 import { validateStockWriteOff } from "../lib/stockAdjustment"
@@ -235,6 +235,8 @@ export type PaymentMethod =
   | "Credit"
   | "Bank Transfer"
 
+export type PurchaseSettlementType = "Cash" | "Card" | "Credit" | "Consignment"
+
 export type CardPaymentOption =
   | "Visa"
   | "Mastercard"
@@ -360,6 +362,10 @@ export type Purchase = {
   subtotal: number
   total: number
   status: "Received"
+  /** How this goods receipt was settled at the time stock was received. */
+  settlementType?: PurchaseSettlementType
+  paidAmount?: number
+  outstandingAmount?: number
   items: PurchaseItem[]
 
   warehouseId?: string
@@ -397,6 +403,7 @@ type CreatePurchaseInput = {
   purchaseOrderId?: string
   grnNumber?: string
   purchaseDate?: string
+  settlementType?: PurchaseSettlementType
   items: {
     productId: string
     quantity: number
@@ -445,6 +452,7 @@ type ERPContextValue = {
   createSupplier: (input: SupplierInput) => Supplier
   updateSupplier: (id: string, input: SupplierInput) => void
   deleteSupplier: (id: string) => void
+  importSuppliers: (records: SupplierImportRecord[]) => { created: number; updated: number }
   supplierInvoices: SupplierInvoice[]
   createSupplierInvoice: (input: CreateSupplierInvoiceInput) => SupplierInvoice
   recordSupplierInvoicePayment: (id: string, input: RecordSupplierInvoicePaymentInput) => SupplierInvoice
@@ -547,6 +555,8 @@ type ERPContextValue = {
   postStockCount: (id: string) => void
   cancelStockCount: (id: string) => void
   dailyRegisters: DailyRegisterSession[]
+  ensureDailyRegisterOpen: (businessDate?: string, openedBy?: string) => DailyRegisterSession
+  closeDailyRegister: (input: { businessDate: string; countedCash?: number; closedBy?: string; notes?: string }) => DailyRegisterSession
   dailyCashMovements: DailyRegisterCashMovement[]
   addDailyCashMovement: (input: {
     businessDate?: string
@@ -554,6 +564,7 @@ type ERPContextValue = {
     category: string
     amount: number
     note?: string
+    paymentMethod?: PaymentMethod
   }) => DailyRegisterCashMovement
   saveDailyCashReconciliation: (input: {
     businessDate: string
@@ -2930,6 +2941,7 @@ export function ERPProvider({
       sales: store.sales,
       customerPayments: store.customerPayments ?? [],
       returns: store.salesReturns ?? [],
+      purchases: store.purchases ?? [],
       supplierInvoices: store.supplierInvoices ?? [],
       cashMovements: store.dailyCashMovements ?? [],
     })
