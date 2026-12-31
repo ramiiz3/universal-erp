@@ -3,6 +3,9 @@ import {
   buildCompanyProductBarcode,
   normalizeBarcodeCompanyName,
   normalizeBarcodeMobile,
+  findProductBarcodeConflict,
+  findProductByBarcode,
+  normalizeProductBarcode,
 } from "./productBarcode"
 
 describe("company product barcodes", () => {
@@ -32,4 +35,35 @@ describe("company product barcodes", () => {
     expect(value.split("-")[0]).toHaveLength(32)
     expect(value).toMatch(/^[A-Z0-9-]+$/)
   })
+  it("matches main, alternate and package barcodes regardless of scanner casing or whitespace", () => {
+    const products = [{
+      id: "p1",
+      name: "Medicine",
+      barcode: " 89000001 ",
+      alternateBarcodes: ["ALT-01"],
+      packagings: [{ barcode: "PACK-10" }],
+    }]
+    expect(findProductByBarcode(products, "89000001")?.id).toBe("p1")
+    expect(findProductByBarcode(products, " alt-01 ")?.id).toBe("p1")
+    expect(findProductByBarcode(products, "pack-10")?.id).toBe("p1")
+    expect(findProductByBarcode(products, "")).toBeUndefined()
+    expect(normalizeProductBarcode("  ab-１２３  ")).toBe("AB-123")
+  })
+
+  it("rejects barcode reuse across products and ignores the product being edited", () => {
+    const existing = [{
+      id: "p1",
+      name: "Medicine A",
+      barcode: "123",
+      alternateBarcodes: ["ALT"],
+      packagings: [{ barcode: "PACK" }],
+    }]
+    expect(findProductBarcodeConflict(existing, {
+      id: "p2", name: "Medicine B", barcode: " alt ",
+    })).toContain("Medicine A")
+    expect(findProductBarcodeConflict(existing, {
+      id: "p1", name: "Medicine A", barcode: "123",
+    }, "p1")).toBeUndefined()
+  })
+
 })
