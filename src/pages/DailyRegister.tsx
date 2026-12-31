@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   AlertTriangle,
   CalendarDays,
@@ -7,12 +7,12 @@ import {
   Plus,
   Wallet,
 } from "lucide-react"
-import { useERP } from "../context/ERPContext"
+import { useERP, type PaymentMethod } from "../context/ERPContext"
 import { createERPBackup, downloadJsonFile, validateERPBackup } from "../lib/erpBackup"
 import { getBusinessDate, type DailyRegisterSession } from "../lib/dailyRegister"
 
 function money(value: number) {
-  return `AED ${value.toFixed(2)}`
+  return \`AED \${value.toFixed(2)}\`
 }
 
 function formatBusinessDate(value: string) {
@@ -30,49 +30,102 @@ function Metric({ label, value, strong = false }: { label: string; value: number
   )
 }
 
+const movementMethods: PaymentMethod[] = ["Cash", "Card", "Bank Transfer", "Credit"]
+
 export default function DailyRegister() {
   const {
     dailyRegisters,
-    dailyCashMovements,
     addDailyCashMovement,
-    saveDailyCashReconciliation,
+    ensureDailyRegisterOpen,
+    closeDailyRegister,
+    setDailyRegisterOpeningCash,
     getDailyRegisterSummary,
+    getDailyRegisterActivity,
   } = useERP()
 
-  const today = getBusinessDate()
+  const [clock, setClock] = useState(() => Date.now())
+  const today = getBusinessDate(new Date(clock))
   const initialRecord = dailyRegisters.find((item) => item.businessDate === today)
   const [businessDate, setBusinessDate] = useState(today)
-  const [openingCash, setOpeningCash] = useState(initialRecord ? String(initialRecord.openingCash) : "")
+  const [followsToday, setFollowsToday] = useState(true)
+  const [openingCash, setOpeningCash] = useState(initialRecord ? String(initialRecord.openingCash) : "0")
   const [countedCash, setCountedCash] = useState(initialRecord?.countedCash === undefined ? "" : String(initialRecord.countedCash))
   const [reconciledBy, setReconciledBy] = useState(initialRecord?.closedBy ?? "")
   const [reconciliationNotes, setReconciliationNotes] = useState(initialRecord?.notes ?? "")
   const [movementKind, setMovementKind] = useState<"IN" | "OUT">("OUT")
   const [movementCategory, setMovementCategory] = useState("Expense")
+  const [movementPaymentMethod, setMovementPaymentMethod] = useState<PaymentMethod>("Cash")
   const [movementAmount, setMovementAmount] = useState("")
   const [movementNote, setMovementNote] = useState("")
   const [error, setError] = useState("")
   const [success, setSuccess] = useState("")
 
+  useEffect(() => {
+    const intervalId = window.setInterval(() => setClock(Date.now()), 30_000)
+    return () => window.clearInterval(intervalId)
+  }, [])
+
+  useEffect(() => {
+    if (!followsToday) return
+    setBusinessDate(today)
+    const record = dailyRegisters.find((item) => item.businessDate === today)
+    setOpeningCash(record ? String(record.openingCash) : "0")
+    setCountedCash(record?.countedCash === undefined ? "" : String(record.countedCash))
+    setReconciledBy(record?.closedBy ?? "")
+    setReconciliationNotes(record?.notes ?? "")
+  }, [today, followsToday, dailyRegisters])
+
   const existingRecord = dailyRegisters.find((item) => item.businessDate === businessDate)
-  const existingReconciliation = dailyRegisters.find(
-    (item) => item.businessDate === businessDate && item.status === "CLOSED" && item.countedCash !== undefined,
-  )
+  const isClosed = existingRecord?.status === "CLOSED"
   const hasOpeningFloat = openingCash.trim() !== "" && Number.isFinite(Number(openingCash)) && Number(openingCash) >= 0
-  const summary = getDailyRegisterSummary(businessDate, hasOpeningFloat ? Number(openingCash) : 0)
-  const selectedMovements = useMemo(
-    () => dailyCashMovements.filter((item) => item.businessDate === businessDate),
-    [dailyCashMovements, businessDate],
-  )
+  const summary = getDailyRegisterSummary(businessDate, existingRecord?.openingCash ?? (hasOpeningFloat ? Number(openingCash) : 0))
+  const activities = useMemo(() => getDailyRegisterActivity(businessDate), [getDailyRegisterActivity, businessDate])
+  const activityTotals = useMemo(() => activities.reduce((total, activity) => {
+    total.cashImpact += activity.cashImpact
+    total.income += activity.type === "INCOME" ? activity.amount : 0
+    total.expenses += activity.type === "EXPENSE" ? activity.amount : 0
+    return total
+  }, { cashImpact: 0, income: 0, expenses: 0 }), [activities])
+  const recentRecords = [...dailyRegisters].sort((a, b) => b.businessDate.localeCompare(a.businessDate))
 
   function changeBusinessDate(nextDate: string) {
     setBusinessDate(nextDate)
+    setFollowsToday(nextDate === today)
     const record = dailyRegisters.find((item) => item.businessDate === nextDate)
-    setOpeningCash(record ? String(record.openingCash) : "")
+    setOpeningCash(record ? String(record.openingCash) : "0")
     setCountedCash(record?.countedCash === undefined ? "" : String(record.countedCash))
     setReconciledBy(record?.closedBy ?? "")
     setReconciliationNotes(record?.notes ?? "")
     setError("")
     setSuccess("")
+  }
+
+  function openDay() {
+    setError("")
+    setSuccess("")
+    try {
+      const opened = ensureDailyRegisterOpen(businessDate, reconciledBy || "System")
+      setOpeningCash(String(opened.openingCash))
+      setSuccess(\`Register opened for \${businessDate}.\`)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not open the register.")
+    }
+  }
+
+  function saveOpeningFloat() {
+    setError("")
+    setSuccess("")
+    try {
+      const opened = setDailyRegisterOpeningCash({
+        businessDate,
+        openingCash: Number(openingCash),
+        openedBy: reconciledBy || "System",
+      })
+      setOpeningCash(String(opened.openingCash))
+      setSuccess(\`Opening float saved: \${money(opened.openingCash)}.\`)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not save the opening float.")
+    }
   }
 
   function saveCashMovement() {
@@ -85,37 +138,34 @@ export default function DailyRegister() {
         category: movementCategory,
         amount: Number(movementAmount),
         note: movementNote,
+        paymentMethod: movementPaymentMethod,
       })
       setMovementAmount("")
       setMovementNote("")
-      setSuccess("Cash movement recorded for the selected date.")
-    } catch (movementError) {
-      setError(movementError instanceof Error ? movementError.message : "Could not record the cash movement.")
+      setSuccess(\`\${movementKind === "IN" ? "Income" : "Expense"} recorded for the selected date.\`)
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not record the movement.")
     }
   }
 
-  function saveReconciliation() {
+  function closeDay() {
     setError("")
     setSuccess("")
     try {
-      if (openingCash.trim() === "" || countedCash.trim() === "") {
-        throw new Error("Enter both the opening cash float and the actual closing cash to reconcile the drawer.")
-      }
-      const saved = saveDailyCashReconciliation({
+      const saved = closeDailyRegister({
         businessDate,
-        openingCash: Number(openingCash),
-        countedCash: Number(countedCash),
-        reconciledBy,
+        countedCash: countedCash.trim() === "" ? undefined : Number(countedCash),
+        closedBy: reconciledBy,
         notes: reconciliationNotes,
       })
-      const difference = saved.cashDifference ?? 0
+      setCountedCash(saved.countedCash === undefined ? "" : String(saved.countedCash))
       setSuccess(
-        difference === 0
-          ? `Cash reconciled for ${businessDate}. The drawer matches the expected amount.`
-          : `Cash reconciled for ${businessDate}. Difference: ${money(difference)}.`,
+        saved.countedCash === undefined
+          ? \`Day closed. Expected closing cash: \${money(saved.expectedCash ?? summary.expectedCash)}.\`
+          : \`Day closed. Cash difference: \${money(saved.cashDifference ?? 0)}.\`,
       )
-    } catch (reconciliationError) {
-      setError(reconciliationError instanceof Error ? reconciliationError.message : "Could not save the cash reconciliation.")
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not close the day.")
     }
   }
 
@@ -123,14 +173,12 @@ export default function DailyRegister() {
     setError("")
     try {
       const backup = validateERPBackup(createERPBackup(localStorage))
-      downloadJsonFile(`zaky-pharmacy-backup-${businessDate}.json`, backup)
+      downloadJsonFile(\`zaky-pharmacy-backup-\${businessDate}.json\`, backup)
       setSuccess("Full ERP backup downloaded. Copy it to a separate drive or secure cloud folder.")
-    } catch (backupError) {
-      setError(backupError instanceof Error ? backupError.message : "Could not download the ERP backup.")
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not download the ERP backup.")
     }
   }
-
-  const recentRecords = [...dailyRegisters].sort((a, b) => b.businessDate.localeCompare(a.businessDate))
 
   return (
     <section className="min-h-full bg-slate-50 p-4 text-slate-900 dark:bg-[#0b120e] dark:text-slate-100 md:p-6">
@@ -139,10 +187,10 @@ export default function DailyRegister() {
           <div>
             <div className="flex items-center gap-2">
               <Wallet className="h-6 w-6 text-emerald-600" />
-              <h1 className="text-2xl font-semibold tracking-tight">Daily Summary &amp; Cash Reconciliation</h1>
+              <h1 className="text-2xl font-semibold tracking-tight">Daily Operations &amp; Cash Register</h1>
             </div>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Transactions are grouped by the pharmacy's Dubai business date automatically. There is no need to open or close a day.
+              The ERP opens each Dubai business day automatically, captures sales and purchases, and carries the closing balance into the next day.
             </p>
           </div>
           <button type="button" onClick={downloadBackupNow} className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
@@ -158,8 +206,11 @@ export default function DailyRegister() {
             <div className="flex items-center gap-2">
               <CalendarDays className="h-5 w-5 text-emerald-600" />
               <h2 className="font-semibold">Daily activity</h2>
+              {isClosed
+                ? <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">CLOSED</span>
+                : <span className="rounded-full bg-emerald-100 px-2 py-1 text-xs font-semibold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200">OPEN</span>}
             </div>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Choose a date to view its sales, collections, refunds and supplier payments.</p>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Every sale, purchase, refund, collection, supplier payment, income and expense is shown for the selected date.</p>
           </div>
           <label className="block text-sm font-medium">
             Business date
@@ -167,129 +218,189 @@ export default function DailyRegister() {
           </label>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="mb-2 font-semibold">Sales · {formatBusinessDate(businessDate)}</h2>
-            <Metric label={`Sales transactions (${summary.salesCount})`} value={summary.sales.total} strong />
-            <Metric label="Cash sales" value={summary.sales.cash} />
-            <Metric label="Card sales" value={summary.sales.card} />
-            <Metric label="Bank transfer sales" value={summary.sales.bankTransfer} />
-            <Metric label="Credit sales" value={summary.sales.credit} />
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Sales</p>
+            <p className="mt-2 text-xl font-bold">{money(summary.sales.total)}</p>
+            <p className="mt-1 text-xs text-slate-500">{summary.salesCount} transactions</p>
           </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="mb-2 font-semibold">Other payments · {formatBusinessDate(businessDate)}</h2>
-            <Metric label="Customer collections · cash" value={summary.customerCollections.cash} />
-            <Metric label="Customer collections · card / bank" value={summary.customerCollections.card + summary.customerCollections.bankTransfer} />
-            <Metric label="Sales refunds · cash" value={summary.refunds.cash} />
-            <Metric label="Sales refunds · card / bank" value={summary.refunds.card + summary.refunds.bankTransfer} />
-            <Metric label="Supplier payments · cash" value={summary.supplierPayments.cash} />
-            <Metric label="Supplier payments · card / bank" value={summary.supplierPayments.card + summary.supplierPayments.bankTransfer} />
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Purchases received</p>
+            <p className="mt-2 text-xl font-bold">{money(summary.purchases.total)}</p>
+            <p className="mt-1 text-xs text-slate-500">Cash, card, credit and consignment</p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Other income</p>
+            <p className="mt-2 text-xl font-bold text-emerald-700">{money(summary.otherIncome.total)}</p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Other expenses</p>
+            <p className="mt-2 text-xl font-bold text-red-700">{money(summary.otherExpenses.total)}</p>
           </div>
         </div>
 
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="font-semibold">Optional cash reconciliation</h2>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Only use this when the pharmacy wants to compare the physical cash drawer with the ERP. The system cannot count physical cash automatically.
-            </p>
-            {existingReconciliation && (
-              <div className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200">
-                <CheckCircle2 className="h-4 w-4" />
-                Reconciled · Difference {money(existingReconciliation.cashDifference ?? 0)}
-              </div>
-            )}
-            {existingRecord?.status === "OPEN" && (
-              <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-                This date has an older opening record. It no longer blocks sales. You can enter the actual cash count below to complete its reconciliation.
-              </p>
-            )}
-            <div className="mt-4 grid gap-3 sm:grid-cols-2">
-              <label className="text-sm font-medium">Opening cash float (AED)
-                <input type="number" min="0" step="0.01" value={openingCash} onChange={(event) => setOpeningCash(event.target.value)} placeholder="Amount at start of day" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950" />
-              </label>
-              <label className="text-sm font-medium">Actual cash counted (AED)
-                <input type="number" min="0" step="0.01" value={countedCash} onChange={(event) => setCountedCash(event.target.value)} placeholder="Amount counted at end" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950" />
-              </label>
-            </div>
-            {hasOpeningFloat && (
-              <div className="mt-3 rounded-xl bg-slate-100 p-4 dark:bg-slate-800">
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Expected cash in drawer</p>
-                <p className="mt-1 text-2xl font-bold tabular-nums">{money(summary.expectedCash)}</p>
-              </div>
-            )}
-            <label className="mt-3 block text-sm font-medium">Reconciled by (optional)
-              <input value={reconciledBy} onChange={(event) => setReconciledBy(event.target.value)} placeholder="Cashier or manager" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950" />
-            </label>
-            <label className="mt-3 block text-sm font-medium">Notes (optional)
-              <textarea value={reconciliationNotes} onChange={(event) => setReconciliationNotes(event.target.value)} rows={2} placeholder="Explain any shortage, surplus or adjustment" className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950" />
-            </label>
-            <button type="button" onClick={saveReconciliation} className="mt-4 inline-flex h-10 items-center justify-center rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">
-              {existingReconciliation ? "Update reconciliation" : "Save reconciliation"}
-            </button>
+            <h2 className="mb-2 font-semibold">Sales by payment method</h2>
+            <Metric label="Cash" value={summary.sales.cash} />
+            <Metric label="Card" value={summary.sales.card} />
+            <Metric label="Bank transfer" value={summary.sales.bankTransfer} />
+            <Metric label="Credit" value={summary.sales.credit} />
+            <Metric label="Customer collections · all methods" value={summary.customerCollections.total} />
+            <Metric label="Refunds · all methods" value={summary.refunds.total} />
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="font-semibold">Other cash movements</h2>
-            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-              Record petty cash, expenses, cash deposits or owner cash movements. Sales, collections, refunds and supplier payments are included automatically.
-            </p>
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => setMovementKind("IN")} className={`h-10 rounded-lg border text-sm font-semibold ${movementKind === "IN" ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200"}`}>Cash received</button>
-              <button type="button" onClick={() => setMovementKind("OUT")} className={`h-10 rounded-lg border text-sm font-semibold ${movementKind === "OUT" ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200"}`}>Cash paid out</button>
-            </div>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <label className="text-sm font-medium">Category
-                <select value={movementCategory} onChange={(event) => setMovementCategory(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950">
-                  <option>Expense</option><option>Petty cash</option><option>Cash deposit</option><option>Owner cash movement</option><option>Other</option>
-                </select>
-              </label>
-              <label className="text-sm font-medium">Amount (AED)
-                <input type="number" min="0.01" step="0.01" value={movementAmount} onChange={(event) => setMovementAmount(event.target.value)} placeholder="0.00" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950" />
-              </label>
-            </div>
-            <label className="mt-3 block text-sm font-medium">Reason / note
-              <input value={movementNote} onChange={(event) => setMovementNote(event.target.value)} placeholder="What was this cash movement for?" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950" />
-            </label>
-            <button type="button" onClick={saveCashMovement} className="mt-3 inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 px-4 text-sm font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">
-              <Plus className="h-4 w-4" /> Record cash movement
-            </button>
-            {selectedMovements.length > 0 && (
-              <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
-                <h3 className="mb-2 text-sm font-semibold">Movements · {formatBusinessDate(businessDate)}</h3>
-                {selectedMovements.map((item) => (
-                  <div key={item.id} className="flex justify-between gap-3 py-1.5 text-sm">
-                    <span className="text-slate-600 dark:text-slate-300">{item.category} · {item.note}</span>
-                    <span className={item.kind === "IN" ? "font-semibold text-emerald-700" : "font-semibold text-red-700"}>{item.kind === "IN" ? "+" : "−"} {money(item.amount)}</span>
-                  </div>
-                ))}
-              </div>
-            )}
+            <h2 className="mb-2 font-semibold">Purchases &amp; supplier payments</h2>
+            <Metric label="Purchases · cash" value={summary.purchases.cash} />
+            <Metric label="Purchases · card" value={summary.purchases.card} />
+            <Metric label="Purchases · credit" value={summary.purchases.credit} />
+            <Metric label="Purchases · consignment" value={summary.purchases.consignment} />
+            <Metric label="Purchases · legacy / unspecified" value={summary.purchases.unspecified} />
+            <Metric label="Supplier payments made today" value={summary.supplierPayments.total} strong />
           </div>
         </div>
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-3 font-semibold">Cash reconciliation history</h2>
-          {recentRecords.length === 0 ? (
-            <p className="text-sm text-slate-500">No cash reconciliations saved yet. Daily sales summaries are available above automatically.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-semibold">Opening &amp; closing register</h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Expected closing cash is calculated automatically. A physical count is optional, but recommended before closing.</p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs uppercase tracking-wide text-slate-500">Expected closing cash</p>
+              <p className="text-2xl font-bold tabular-nums">{money(existingRecord?.expectedCash ?? summary.expectedCash)}</p>
+            </div>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="text-sm font-medium">Opening float (AED)
+              <input type="number" min="0" step="0.01" value={openingCash} disabled={isClosed} onChange={(event) => setOpeningCash(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-800" />
+            </label>
+            <label className="text-sm font-medium">Physical closing cash (optional)
+              <input type="number" min="0" step="0.01" value={countedCash} disabled={isClosed} onChange={(event) => setCountedCash(event.target.value)} placeholder="Count drawer before close" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-800" />
+            </label>
+            <label className="text-sm font-medium">Responsible person
+              <input value={reconciledBy} disabled={isClosed} onChange={(event) => setReconciledBy(event.target.value)} placeholder="Cashier / manager" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-800" />
+            </label>
+            <label className="text-sm font-medium">Closing notes
+              <input value={reconciliationNotes} disabled={isClosed} onChange={(event) => setReconciliationNotes(event.target.value)} placeholder="Short note, if required" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:disabled:bg-slate-800" />
+            </label>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {!existingRecord && <button type="button" onClick={openDay} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold">Open day</button>}
+            {!isClosed && <button type="button" onClick={saveOpeningFloat} disabled={!hasOpeningFloat || activities.length > 0} className="h-10 rounded-lg border border-slate-300 px-4 text-sm font-semibold disabled:opacity-40">Save opening float</button>}
+            {!isClosed && <button type="button" onClick={closeDay} className="h-10 rounded-lg bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800">Close day</button>}
+            {isClosed && <span className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-50 px-4 text-sm font-semibold text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200"><CheckCircle2 className="h-4 w-4" /> Closed {existingRecord.closedAt ? new Date(existingRecord.closedAt).toLocaleString() : ""}</span>}
+          </div>
+          {existingRecord?.countedCash !== undefined && (
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">Cash difference: <strong>{money(existingRecord.cashDifference ?? 0)}</strong></p>
+          )}
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-semibold">Record other income or expense</h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Record non-sales income, overheads, petty cash, deposits and owner cash movements here. POS, purchase and supplier payments are added automatically.</p>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <button type="button" disabled={isClosed} onClick={() => setMovementKind("IN")} className={\`h-10 rounded-lg border text-sm font-semibold disabled:opacity-40 \${movementKind === "IN" ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200"}\`}>Income received</button>
+              <button type="button" disabled={isClosed} onClick={() => setMovementKind("OUT")} className={\`h-10 rounded-lg border text-sm font-semibold disabled:opacity-40 \${movementKind === "OUT" ? "border-emerald-700 bg-emerald-700 text-white" : "border-slate-300 text-slate-700 dark:border-slate-700 dark:text-slate-200"}\`}>Expense paid</button>
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="text-sm font-medium">Category
+                <select value={movementCategory} disabled={isClosed} onChange={(event) => setMovementCategory(event.target.value)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950">
+                  <option>Expense</option><option>Petty cash</option><option>Utilities</option><option>Rent</option><option>Salary</option><option>Cash deposit</option><option>Owner cash movement</option><option>Other income</option><option>Other</option>
+                </select>
+              </label>
+              <label className="text-sm font-medium">Payment method
+                <select value={movementPaymentMethod} disabled={isClosed} onChange={(event) => setMovementPaymentMethod(event.target.value as PaymentMethod)} className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950">
+                  {movementMethods.map((method) => <option key={method}>{method}</option>)}
+                </select>
+              </label>
+              <label className="text-sm font-medium">Amount (AED)
+                <input type="number" min="0.01" step="0.01" value={movementAmount} disabled={isClosed} onChange={(event) => setMovementAmount(event.target.value)} placeholder="0.00" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950" />
+              </label>
+              <label className="text-sm font-medium">Description / note
+                <input value={movementNote} disabled={isClosed} onChange={(event) => setMovementNote(event.target.value)} placeholder="What was the transaction for?" className="mt-1 h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950" />
+              </label>
+            </div>
+            <button type="button" disabled={isClosed} onClick={saveCashMovement} className="mt-3 inline-flex h-10 items-center gap-2 rounded-lg border border-slate-300 px-4 text-sm font-semibold hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800">
+              <Plus className="h-4 w-4" /> Record {movementKind === "IN" ? "income" : "expense"}
+            </button>
+            <div className="mt-4 border-t border-slate-100 pt-3 dark:border-slate-800">
+              <Metric label="Cash effect from all recorded transactions" value={summary.expectedCash - summary.openingCash} strong />
+              <Metric label="Other income recorded" value={activityTotals.income} />
+              <Metric label="Other expenses recorded" value={activityTotals.expenses} />
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="font-semibold">Daily cash movement</h2>
+            <Metric label="Opening cash" value={summary.openingCash} />
+            <Metric label="Cash sales" value={summary.sales.cash} />
+            <Metric label="Cash customer collections" value={summary.customerCollections.cash} />
+            <Metric label="Cash income" value={summary.otherIncome.cash} />
+            <Metric label="Cash purchases" value={summary.purchases.cash} />
+            <Metric label="Cash supplier payments" value={summary.supplierPayments.cash} />
+            <Metric label="Cash refunds" value={summary.refunds.cash} />
+            <Metric label="Cash expenses" value={summary.otherExpenses.cash} />
+            <div className="mt-3 rounded-xl bg-slate-100 p-4 dark:bg-slate-800">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Expected closing cash in drawer</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums">{money(summary.expectedCash)}</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-semibold">Complete transaction log · {formatBusinessDate(businessDate)}</h2>
+              <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{activities.length} recorded financial activities for this date.</p>
+            </div>
+            <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">Net drawer movement: {money(activityTotals.cashImpact)}</span>
+          </div>
+          {activities.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-500">No transactions recorded for this date yet.</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] text-left text-sm">
-                <thead><tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800"><th className="py-2 pr-3">Business date</th><th className="py-2 pr-3">Status</th><th className="py-2 pr-3 text-right">Opening float</th><th className="py-2 pr-3 text-right">Sales</th><th className="py-2 pr-3 text-right">Expected cash</th><th className="py-2 pr-3 text-right">Counted cash</th><th className="py-2 text-right">Difference</th></tr></thead>
+                <thead><tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800"><th className="py-2 pr-3">Time</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Reference / details</th><th className="py-2 pr-3">Method</th><th className="py-2 pr-3 text-right">Amount</th><th className="py-2 text-right">Cash impact</th></tr></thead>
+                <tbody>
+                  {activities.map((activity) => (
+                    <tr key={activity.id} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
+                      <td className="py-2.5 pr-3 tabular-nums">{new Date(activity.createdAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</td>
+                      <td className="py-2.5 pr-3">{activity.type.replaceAll("_", " ")}</td>
+                      <td className="py-2.5 pr-3"><span className="font-medium">{activity.reference}</span><span className="block text-xs text-slate-500">{activity.description}</span></td>
+                      <td className="py-2.5 pr-3">{activity.method}</td>
+                      <td className="py-2.5 pr-3 text-right tabular-nums">{money(activity.amount)}</td>
+                      <td className={\`py-2.5 text-right tabular-nums \${activity.cashImpact < 0 ? "text-red-700" : activity.cashImpact > 0 ? "text-emerald-700" : "text-slate-500"}\`}>{activity.cashImpact === 0 ? "—" : \`\${activity.cashImpact > 0 ? "+" : "−"}\${money(Math.abs(activity.cashImpact))}\`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="mb-3 font-semibold">Daily register history</h2>
+          {recentRecords.length === 0 ? (
+            <p className="text-sm text-slate-500">The current business day will appear here automatically.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-sm">
+                <thead><tr className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800"><th className="py-2 pr-3">Business date</th><th className="py-2 pr-3">Status</th><th className="py-2 pr-3 text-right">Opening cash</th><th className="py-2 pr-3 text-right">Sales</th><th className="py-2 pr-3 text-right">Purchases</th><th className="py-2 pr-3 text-right">Expected close</th><th className="py-2 text-right">Counted cash</th></tr></thead>
                 <tbody>
                   {recentRecords.map((item: DailyRegisterSession) => {
                     const rowSummary = getDailyRegisterSummary(item.businessDate, item.openingCash)
-                    const reconciled = item.status === "CLOSED" && item.countedCash !== undefined
                     return (
                       <tr key={item.id} className="border-b border-slate-100 last:border-0 dark:border-slate-800">
-                        <td className="py-3 pr-3 font-medium">{item.businessDate}</td>
-                        <td className="py-3 pr-3"><span className={`rounded-full px-2 py-1 text-xs font-semibold ${reconciled ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{reconciled ? "Reconciled" : "Not reconciled"}</span></td>
+                        <td className="py-3 pr-3"><button type="button" onClick={() => changeBusinessDate(item.businessDate)} className="font-medium text-emerald-700 hover:underline">{item.businessDate}</button></td>
+                        <td className="py-3 pr-3"><span className={\`rounded-full px-2 py-1 text-xs font-semibold \${item.status === "CLOSED" ? "bg-slate-100 text-slate-700" : "bg-emerald-100 text-emerald-800"}\`}>{item.status}</span></td>
                         <td className="py-3 pr-3 text-right tabular-nums">{money(item.openingCash)}</td>
                         <td className="py-3 pr-3 text-right tabular-nums">{money(rowSummary.sales.total)}</td>
-                        <td className="py-3 pr-3 text-right tabular-nums">{reconciled ? money(item.expectedCash ?? rowSummary.expectedCash) : "—"}</td>
-                        <td className="py-3 pr-3 text-right tabular-nums">{item.countedCash === undefined ? "—" : money(item.countedCash)}</td>
-                        <td className="py-3 text-right tabular-nums">{item.cashDifference === undefined ? "—" : money(item.cashDifference)}</td>
+                        <td className="py-3 pr-3 text-right tabular-nums">{money(rowSummary.purchases.total)}</td>
+                        <td className="py-3 pr-3 text-right tabular-nums">{money(item.expectedCash ?? rowSummary.expectedCash)}</td>
+                        <td className="py-3 text-right tabular-nums">{item.countedCash === undefined ? "—" : money(item.countedCash)}</td>
                       </tr>
                     )
                   })}
@@ -303,8 +414,8 @@ export default function DailyRegister() {
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
             <div className="text-sm text-amber-900 dark:text-amber-200">
-              <p className="font-semibold">Protect your pharmacy records</p>
-              <p className="mt-1">A cash reconciliation does not delete or lock transactions. A full backup can be downloaded at any time. Keep backup copies in a separate drive or secure cloud folder.</p>
+              <p className="font-semibold">Physical cash still requires a real count</p>
+              <p className="mt-1">All recorded ERP activity is totalled automatically. The system cannot observe cash in the drawer, so the manager should enter an actual count at closing when available. If no count is entered, the expected ERP balance carries forward.</p>
             </div>
           </div>
         </div>
