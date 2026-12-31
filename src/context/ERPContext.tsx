@@ -2984,8 +2984,6 @@ export function ERPProvider({
     if (!isValidBusinessDate(businessDate)) throw new Error("Choose a valid business date to open.")
     const sessions = [...(store.dailyRegisters ?? [])]
     const existing = sessions.find((item) => item.businessDate === businessDate)
-    if (existing) return existing
-
     const now = new Date()
     const updatedSessions = sessions.map((session) => {
       if (session.status !== "OPEN" || session.businessDate >= businessDate) return session
@@ -2998,6 +2996,14 @@ export function ERPProvider({
         now,
       })
     })
+    if (existing) {
+      const changed = updatedSessions.some((session) => {
+        const previous = sessions.find((item) => item.businessDate === session.businessDate)
+        return previous?.status !== session.status || previous?.closedAt !== session.closedAt
+      })
+      if (changed) persistStore({ ...store, dailyRegisters: updatedSessions })
+      return updatedSessions.find((item) => item.businessDate === businessDate) ?? existing
+    }
     const openingCash = getCarriedForwardCash(updatedSessions, businessDate, 0)
     const opened = buildDailyRegisterSession({ businessDate, openingCash, openedBy, now })
     persistStore({
@@ -3030,6 +3036,14 @@ export function ERPProvider({
       dailyRegisters: [closed, ...(store.dailyRegisters ?? []).filter((item) => item.businessDate !== input.businessDate)],
     })
     return closed
+  }
+
+  function assertCurrentBusinessDayOpen() {
+    const businessDate = getBusinessDate()
+    const current = (store.dailyRegisters ?? []).find((item) => item.businessDate === businessDate)
+    if (current?.status === "CLOSED") {
+      throw new Error(`The register for ${businessDate} is closed. Open the next business day before posting more transactions.`)
+    }
   }
 
   function getDailyRegisterSummary(businessDate: string, openingCash = 0): DailyRegisterSummary {
@@ -3617,6 +3631,7 @@ export function ERPProvider({
   function createPurchase(
     input: CreatePurchaseInput,
   ): Purchase {
+    assertCurrentBusinessDayOpen()
     const selectedSupplier = input.supplierId
       ? store.suppliers.find((item) => item.id === input.supplierId)
       : undefined
@@ -3624,6 +3639,10 @@ export function ERPProvider({
       throw new Error("Select an active supplier.")
     }
     const resolvedSupplierName = selectedSupplier?.name ?? input.supplierName.trim()
+    const settlementType: PurchaseSettlementType = input.settlementType ?? "Credit"
+    if (!["Cash", "Card", "Credit", "Consignment"].includes(settlementType)) {
+      throw new Error("Choose Cash, Card, Credit or Consignment as the purchase settlement type.")
+    }
     const receivingOrder = input.purchaseOrderId
       ? (store.purchaseOrders ?? []).find((item) => item.id === input.purchaseOrderId)
       : undefined
@@ -3802,6 +3821,7 @@ export function ERPProvider({
           bonusQuantity: item.bonusQuantity,
           actualPurchasePrice: item.purchasePrice,
           purchaseUnit: item.purchaseUnit,
+          consignment: settlementType === "Consignment",
         }
         updatedLots.push(receiptLot)
 
@@ -3863,6 +3883,9 @@ export function ERPProvider({
       subtotal,
       total: subtotal,
       status: "Received",
+      settlementType,
+      paidAmount: settlementType === "Cash" || settlementType === "Card" ? subtotal : 0,
+      outstandingAmount: settlementType === "Credit" ? subtotal : 0,
       items: purchaseItems,
     }
 
@@ -3889,6 +3912,9 @@ export function ERPProvider({
             locationName: receivingLocation?.name ?? "",
             referenceType: receivingOrder ? "PURCHASE_ORDER_RECEIPT" : "PURCHASE",
             referenceId: purchase.id,
+            settlementType: purchase.settlementType ?? "Credit",
+            paidAmount: purchase.paidAmount ?? 0,
+            outstandingAmount: purchase.outstandingAmount ?? 0,
             purchaseOrderId: receivingOrder?.id,
             purchaseOrderNumber: receivingOrder?.purchaseOrderNumber,
             referenceNumber: purchase.purchaseNumber,
@@ -3938,6 +3964,7 @@ export function ERPProvider({
   function completeSale(
     input: CompleteSaleInput,
   ): Sale {
+    assertCurrentBusinessDayOpen()
     if (!input.items.length) {
       throw new Error(
         "Cannot complete a sale with no items.",
