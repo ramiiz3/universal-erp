@@ -77,7 +77,11 @@ import { DEFAULT_CHART_OF_ACCOUNTS, buildChartOfAccount, validateChartOfAccountI
 import { buildJournalEntry, postJournalEntry as postJournalEntryRecord, type JournalEntry, type JournalEntryInput } from "../lib/journalEntries"
 import {
   calculateDailyRegisterSummary,
+  buildDailyRegisterSession,
+  closeDailyRegisterSession,
   getBusinessDate,
+  getCarriedForwardCash,
+  isValidBusinessDate,
   validateDailyRegisterMoney,
   type DailyCashMovementKind,
   type DailyRegisterCashMovement,
@@ -2948,6 +2952,58 @@ export function ERPProvider({
       supplierInvoices: [invoice, ...(store.supplierInvoices ?? [])],
     })
     return invoice
+  }
+
+  function ensureDailyRegisterOpen(businessDate = getBusinessDate(), openedBy = "System"): DailyRegisterSession {
+    if (!isValidBusinessDate(businessDate)) throw new Error("Choose a valid business date to open.")
+    const sessions = [...(store.dailyRegisters ?? [])]
+    const existing = sessions.find((item) => item.businessDate === businessDate)
+    if (existing) return existing
+
+    const now = new Date()
+    const updatedSessions = sessions.map((session) => {
+      if (session.status !== "OPEN" || session.businessDate >= businessDate) return session
+      const summary = getDailyRegisterSummary(session.businessDate, session.openingCash)
+      return closeDailyRegisterSession({
+        session,
+        summary,
+        closedBy: "System · automatic day rollover",
+        notes: session.notes || "Automatically closed when the next business day opened.",
+        now,
+      })
+    })
+    const openingCash = getCarriedForwardCash(updatedSessions, businessDate, 0)
+    const opened = buildDailyRegisterSession({ businessDate, openingCash, openedBy, now })
+    persistStore({
+      ...store,
+      dailyRegisters: [opened, ...updatedSessions.filter((item) => item.businessDate !== businessDate)],
+    })
+    return opened
+  }
+
+  function closeDailyRegister(input: {
+    businessDate: string
+    countedCash?: number
+    closedBy?: string
+    notes?: string
+  }): DailyRegisterSession {
+    if (!isValidBusinessDate(input.businessDate)) throw new Error("Choose a valid business date to close.")
+    const current = (store.dailyRegisters ?? []).find((item) => item.businessDate === input.businessDate)
+      ?? ensureDailyRegisterOpen(input.businessDate, input.closedBy || "System")
+    if (current.status === "CLOSED") return current
+    const summary = getDailyRegisterSummary(input.businessDate, current.openingCash)
+    const closed = closeDailyRegisterSession({
+      session: current,
+      summary,
+      countedCash: input.countedCash,
+      closedBy: input.closedBy,
+      notes: input.notes,
+    })
+    persistStore({
+      ...store,
+      dailyRegisters: [closed, ...(store.dailyRegisters ?? []).filter((item) => item.businessDate !== input.businessDate)],
+    })
+    return closed
   }
 
   function getDailyRegisterSummary(businessDate: string, openingCash = 0): DailyRegisterSummary {
