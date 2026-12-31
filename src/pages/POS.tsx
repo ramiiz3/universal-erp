@@ -18,6 +18,7 @@ import { BrowserMultiFormatReader } from "@zxing/browser"
 import { useERP, type CardPaymentOption, type PaymentMethod, type Product } from "../context/ERPContext"
 import { reservePendingThermalPrintWindow, closePendingThermalPrintWindow } from "../lib/pendingThermalPrintWindow"
 import { getERPSettings } from "../lib/erpSettings"
+import { findProductByBarcode, normalizeProductBarcode } from "../lib/productBarcode"
 import {
   allocateSaleLots,
   calculateLotSaleTotals,
@@ -169,6 +170,16 @@ export default function POS() {
     barcodeInputRef.current?.focus()
   }, [])
 
+  // Keep the POS register on a valid active warehouse even if the warehouse
+  // list is refreshed after cloud hydration or another workstation update.
+  useEffect(() => {
+    if (!activeWarehouses.length) return
+    if (!activeWarehouses.some((warehouse) => warehouse.id === warehouseId)) {
+      const preferred = activeWarehouses.find((warehouse) => warehouse.type === "MAIN") ?? activeWarehouses[0]
+      setWarehouseId(preferred.id)
+    }
+  }, [warehouses, warehouseId])
+
   useEffect(() => {
     if (!cameraOpen || !videoRef.current) return
 
@@ -276,14 +287,8 @@ export default function POS() {
     if (!cleanCode) return
 
     setError("")
-    const normalizedCode = cleanCode.toLowerCase()
-    const product = products.find((item) =>
-      item.barcode.trim().toLowerCase() === normalizedCode ||
-      (item.alternateBarcodes || []).some((value) => value.trim().toLowerCase() === normalizedCode) ||
-      (item.packagings || []).some((packaging) =>
-        packaging.barcode?.trim().toLowerCase() === normalizedCode,
-      ),
-    )
+    const normalizedCode = normalizeProductBarcode(cleanCode)
+    const product = findProductByBarcode(products, normalizedCode)
 
     if (!product) {
       setError(`No product found for barcode ${cleanCode}`)
@@ -295,7 +300,7 @@ export default function POS() {
     }
 
     const matchedPackage = product.packagings?.find((packaging) =>
-      packaging.barcode?.trim().toLowerCase() === normalizedCode,
+      normalizeProductBarcode(packaging.barcode) === normalizedCode,
     )
 
     // A pack barcode adds that exact selling unit. A product barcode adds
@@ -330,11 +335,11 @@ export default function POS() {
     ]
   }
 
-  function getSaleRequests(items: CartItem[]) {
+  function getSaleRequests(items: CartItem[], targetWarehouseId = warehouseId) {
     return items.map((item) => ({
       product: item.product,
       requestId: item.lineId,
-      warehouseId,
+      warehouseId: targetWarehouseId,
       quantity: item.quantity * item.conversionFactor,
       saleUnitConversionFactor: item.conversionFactor,
       unitPrice: item.unitPrice / item.conversionFactor,
@@ -342,19 +347,19 @@ export default function POS() {
     }))
   }
 
-  function getAvailableLotsForLine(productId: string, excludedLineId?: string) {
+  function getAvailableLotsForLine(productId: string, excludedLineId?: string, targetWarehouseId = warehouseId) {
     const otherLines = cart.filter(
       (item) => item.productId === productId && item.lineId !== excludedLineId,
     )
     const otherAllocation = allocateSaleLots(
-      getSaleRequests(otherLines),
+      getSaleRequests(otherLines, targetWarehouseId),
       inventoryLots,
     )
     if (otherAllocation.unallocated.length > 0) return []
     return sortInventoryLotsByFEFO(
       otherAllocation.updatedLots.filter((lot) =>
         lot.productId === productId &&
-        lot.warehouseId === warehouseId &&
+        lot.warehouseId === targetWarehouseId &&
         lot.quantity > 0,
       ),
     )
@@ -364,8 +369,9 @@ export default function POS() {
     productId: string,
     conversionFactor: number,
     excludedLineId?: string,
+    targetWarehouseId = warehouseId,
   ) {
-    return getAvailableLotsForLine(productId, excludedLineId)
+    return getAvailableLotsForLine(productId, excludedLineId, targetWarehouseId)
       .filter((lot) => !isInventoryLotExpired(lot))
       .reduce((sum, lot) => sum + wholePackagesInLot(lot.quantity, conversionFactor), 0)
   }
@@ -380,10 +386,6 @@ export default function POS() {
       setError(`${product.name} is archived or discontinued and cannot be sold.`)
       return false
     }
-    if (!product.unit?.trim()) {
-      setError(`${product.name} has no inventory unit. Open Product Master and set the outer stock unit (for example Box) before selling it.`)
-      return false
-    }
     if (!Number.isInteger(requestedQuantity) || requestedQuantity <= 0) {
       setError("Enter a whole quantity greater than zero.")
       return false
@@ -393,15 +395,51 @@ export default function POS() {
       return false
     }
 
+    // Inventory is warehouse-specific. If the selected warehouse has no
+    // saleable stock but another active warehouse does, guide the cashier
+    // to the correct warehouse. Auto-switch only before the first cart line,
+    // so a sale can never combine stock from different warehouses.
+    let targetWarehouseId = warehouseId
+    const selectedWarehouseStock = getSaleableInventoryLots(inventoryLots, product.id, targetWarehouseId)
+      .reduce((sum, lot) => sum + lot.quantity, 0)
+    if (selectedWarehouseStock <= 0) {
+      const alternativeWarehouse = activeWarehouses
+        .filter((warehouse) => warehouse.id !== targetWarehouseId)
+        .map((warehouse) => ({
+          warehouse,
+          quantity: getSaleableInventoryLots(inventoryLots, product.id, warehouse.id)
+            .reduce((sum, lot) => sum + lot.quantity, 0),
+        }))
+        .find((entry) => entry.quantity > 0)
+
+      if (!alternativeWarehouse) {
+        const rawStock = inventoryLots
+          .filter((lot) => lot.productId === product.id && lot.quantity > 0)
+          .reduce((sum, lot) => sum + lot.quantity, 0)
+        setError(rawStock > 0
+          ? `Stock exists for ${product.name}, but it is expired or not in an active warehouse. Check Inventory and the lot expiry / warehouse assignment.`
+          : `No stock is available for ${product.name} in any active warehouse.`)
+        return false
+      }
+
+      if (cart.length > 0) {
+        setError(`${product.name} has ${formatQuantity(alternativeWarehouse.quantity)} ${product.unit?.trim() || "unit"} in ${alternativeWarehouse.warehouse.name}. This sale is assigned to ${activeWarehouses.find((warehouse) => warehouse.id === warehouseId)?.name || "another warehouse"}. Complete or clear this sale before switching warehouses.`)
+        return false
+      }
+
+      targetWarehouseId = alternativeWarehouse.warehouse.id
+      setWarehouseId(targetWarehouseId)
+    }
+
     let effectivePackage = selectedPackage
     let factor = effectivePackage?.conversionFactor ?? 1
     if (!effectivePackage) {
-      const baseAvailable = getAvailableUomQuantity(product.id, 1)
+      const baseAvailable = getAvailableUomQuantity(product.id, 1, undefined, targetWarehouseId)
       if (baseAvailable < requestedQuantity) {
         const fallback = getUnitChoices(product)
           .filter((choice) => choice.packaging)
           .sort((left, right) => right.conversionFactor - left.conversionFactor)
-          .find((choice) => getAvailableUomQuantity(product.id, choice.conversionFactor) >= requestedQuantity)
+          .find((choice) => getAvailableUomQuantity(product.id, choice.conversionFactor, undefined, targetWarehouseId) >= requestedQuantity)
         if (fallback?.packaging) effectivePackage = fallback.packaging
         factor = effectivePackage?.conversionFactor ?? 1
       }
@@ -440,11 +478,11 @@ export default function POS() {
         ]
 
     const productAllocation = allocateSaleLots(
-      getSaleRequests(nextCart.filter((item) => item.productId === product.id)),
+      getSaleRequests(nextCart.filter((item) => item.productId === product.id), targetWarehouseId),
       inventoryLots,
     )
     if (productAllocation.unallocated.length > 0) {
-      const available = getAvailableUomQuantity(product.id, factor, existing?.lineId)
+      const available = getAvailableUomQuantity(product.id, factor, existing?.lineId, targetWarehouseId)
       setError(`Not enough stock to add ${requestedQuantity} ${selectedPackage?.unit ?? product.unit}. Available for this selling unit: ${available}.`)
       return false
     }
@@ -677,8 +715,12 @@ export default function POS() {
               id="pos-warehouse"
               value={warehouseId}
               onChange={(event) => {
-                setWarehouseId(event.target.value)
-                setError("")
+                if (cart.length > 0 && event.target.value !== warehouseId) {
+                setError("Start a new sale or clear the current cart before changing warehouses.")
+                return
+              }
+              setWarehouseId(event.target.value)
+              setError("")
               }}
               className="h-10 min-w-[210px] rounded-lg border border-slate-200 bg-white px-3 text-sm"
             >
@@ -762,8 +804,7 @@ export default function POS() {
             <div className="pos-subheader flex items-center justify-between px-3 py-3 text-xs font-semibold uppercase tracking-wide">
               <span>{search.trim() ? "Search results" : "Quick Add Products"}</span>
               <span>{search.trim() ? filteredProducts.length : filteredProducts.filter((product) =>
-                getSaleableInventoryLots(inventoryLots, product.id, warehouseId)
-                  .some((lot) => lot.quantity > 0),
+                activeWarehouses.some((warehouse) => getSaleableInventoryLots(inventoryLots, product.id, warehouse.id).some((lot) => lot.quantity > 0)),
               ).length} product(s)</span>
             </div>
             {filteredProducts.length > 0 ? (
@@ -771,17 +812,22 @@ export default function POS() {
                 {(search.trim()
                   ? filteredProducts.slice(0, 12)
                   : filteredProducts.filter((product) =>
-                      getSaleableInventoryLots(inventoryLots, product.id, warehouseId)
-                        .some((lot) => lot.quantity > 0),
+                      activeWarehouses.some((warehouse) => getSaleableInventoryLots(inventoryLots, product.id, warehouse.id).some((lot) => lot.quantity > 0)),
                     ).slice(0, 8)
                 ).map((product) => {
-                  const stock = getSaleableInventoryLots(inventoryLots, product.id, warehouseId)
+                  const stock = activeWarehouses.reduce((sum, warehouse) =>
+                    sum + getSaleableInventoryLots(inventoryLots, product.id, warehouse.id)
+                      .reduce((warehouseSum, lot) => warehouseSum + lot.quantity, 0), 0)
+                  const selectedWarehouseStock = getSaleableInventoryLots(inventoryLots, product.id, warehouseId)
                     .reduce((sum, lot) => sum + lot.quantity, 0)
+                  const stockWarehouseNames = activeWarehouses.filter((warehouse) =>
+                    getSaleableInventoryLots(inventoryLots, product.id, warehouse.id).some((lot) => lot.quantity > 0),
+                  ).map((warehouse) => warehouse.name)
                   return (
                     <button
                       key={product.id}
                       type="button"
-                      disabled={stock <= 0 || !product.unit?.trim()}
+                      disabled={stock <= 0}
                       onClick={() => {
                         if (addToCart(product, undefined, 1, true)) setSearch("")
                       }}
@@ -790,10 +836,10 @@ export default function POS() {
                       <span className="min-w-0">
                         <span className="block truncate text-sm font-semibold text-slate-800">{product.name}</span>
                         <span className="block truncate text-xs text-slate-500">{product.genericName || product.category} · {product.sku || product.barcode}</span>
-                        <span className="mt-1 block text-xs font-semibold text-slate-800">AED {product.sellingPrice.toFixed(2)} / {product.unit}</span>
+                        <span className="mt-1 block text-xs font-semibold text-slate-800">AED {product.sellingPrice.toFixed(2)} / {product.unit?.trim() || "Unit"}</span>
                       </span>
                       <span className="mt-2 flex items-center justify-between gap-1">
-                        <span className="truncate text-[11px] font-medium text-slate-600">{formatQuantity(stock)} {product.unit || "unit"}</span>
+                        <span className="truncate text-[11px] font-medium text-slate-600">{formatQuantity(stock)} {product.unit?.trim() || "unit"}{selectedWarehouseStock <= 0 && stock > 0 ? ` · ${stockWarehouseNames.join(", ")}` : ""}</span>
                         <span className="pos-add-tag rounded-lg px-2.5 py-1.5 text-[10px] font-bold">Add</span>
                       </span>
                     </button>
@@ -806,7 +852,7 @@ export default function POS() {
               </p>
             )}
             {!search.trim() && filteredProducts.length > 0 && !filteredProducts.some((product) =>
-              getSaleableInventoryLots(inventoryLots, product.id, warehouseId).some((lot) => lot.quantity > 0),
+              activeWarehouses.some((warehouse) => getSaleableInventoryLots(inventoryLots, product.id, warehouse.id).some((lot) => lot.quantity > 0)),
             ) && (
               <p className="border-t border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 No active products have available stock in this warehouse. Receive stock or choose another warehouse.
