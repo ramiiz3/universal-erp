@@ -3038,8 +3038,7 @@ export function ERPProvider({
     return closed
   }
 
-  function assertCurrentBusinessDayOpen() {
-    const businessDate = getBusinessDate()
+  function assertCurrentBusinessDayOpen(businessDate = getBusinessDate()) {
     const current = (store.dailyRegisters ?? []).find((item) => item.businessDate === businessDate)
     if (current?.status === "CLOSED") {
       throw new Error(`The register for ${businessDate} is closed. Open the next business day before posting more transactions.`)
@@ -3072,7 +3071,6 @@ export function ERPProvider({
   }
 
   function addDailyCashMovement(input: {
-    assertCurrentBusinessDayOpen()
     businessDate?: string
     kind: DailyCashMovementKind
     category: string
@@ -3091,6 +3089,7 @@ export function ERPProvider({
     if (!note) throw new Error("Add a short note for this cash movement.")
     const now = new Date()
     const businessDate = input.businessDate ?? getBusinessDate(now)
+    assertCurrentBusinessDayOpen(businessDate)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
       throw new Error("Choose a valid business date for this cash movement.")
     }
@@ -4483,6 +4482,7 @@ export function ERPProvider({
         addDailyCashMovement,
         saveDailyCashReconciliation,
         getDailyRegisterSummary,
+        getDailyRegisterActivity,
         createStockCount,
         updateStockCountLine,
         submitStockCount,
