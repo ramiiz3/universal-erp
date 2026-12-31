@@ -1460,7 +1460,7 @@ export function ERPProvider({
     mode: InventoryImportMode,
   ) {
     if (loadResult.error) {
-      throw new Error("The saved ERP data could not be validated. Restore a valid backup in Settings before importing inventory. " + loadResult.error)
+      throw new Error("The saved ERP data could not be validated. Restore a valid backup before importing inventory. " + loadResult.error)
     }
 
     const defaultWarehouse = store.warehouses.find((warehouse) => warehouse.active && warehouse.type === "MAIN")
@@ -1468,47 +1468,64 @@ export function ERPProvider({
     if (records.some((record) => record.quantity > 0) && !defaultWarehouse) {
       throw new Error("Create and activate a main warehouse before importing stock. Imported quantities cannot be sold while they are not assigned to a warehouse.")
     }
+
+    // Inventory files often contain a supplier name on each GRN/lot row.
+    // Create or update matching supplier-master entries as part of the same
+    // import, then stamp their IDs onto lots and unlinked purchase records.
+    const importedSupplierNames = [...new Set(records
+      .map((record) => (record.supplierName ?? "").trim())
+      .filter(Boolean))]
+    const supplierMerge = mergeImportedSuppliers(
+      store.suppliers ?? [],
+      importedSupplierNames.map((name) => ({ name })),
+    )
+    const supplierIdByName = new Map(
+      supplierMerge.suppliers.map((supplier) => [supplier.name.trim().toLowerCase(), supplier.id]),
+    )
+
     const result = buildImportedInventory(
       store.products,
       store.inventoryLots,
       records,
       mode,
       defaultWarehouse?.id,
+      supplierIdByName,
     )
+    result.suppliersCreated = supplierMerge.created
+    result.suppliersUpdated = supplierMerge.updated
+
+    const nextLots = result.inventoryLots.map((lot) => {
+      if (lot.supplierId || !lot.supplierName) return lot
+      const supplierId = supplierIdByName.get(lot.supplierName.trim().toLowerCase())
+      return supplierId ? { ...lot, supplierId } : lot
+    })
+    const nextPurchases = (store.purchases ?? []).map((purchase) => {
+      if (purchase.supplierId) return purchase
+      const supplierId = supplierIdByName.get(purchase.supplierName.trim().toLowerCase())
+      return supplierId ? { ...purchase, supplierId } : purchase
+    })
     const nextStore: StoredData = {
       ...store,
       products: result.products,
-      inventoryLots: result.inventoryLots,
+      inventoryLots: nextLots,
+      suppliers: supplierMerge.suppliers,
+      purchases: nextPurchases,
     }
     const nextRaw = JSON.stringify(nextStore)
     const storedRaw = localStorage.getItem(ERP_STORAGE_KEY)
     const currentRaw = storedRaw ?? JSON.stringify(store)
-    const backupBase =
-      `${ERP_STORAGE_KEY}-backup-${new Date().toISOString().replace(/[:.]/g, "-")}`
+    const backupBase = `${ERP_STORAGE_KEY}-backup-${new Date().toISOString().replace(/[:.]/g, "-")}`
     let backupKey = backupBase
     let backupIndex = 1
-    while (localStorage.getItem(backupKey) !== null) {
-      backupKey = `${backupBase}-${backupIndex++}`
-    }
+    while (localStorage.getItem(backupKey) !== null) backupKey = `${backupBase}-${backupIndex++}`
 
     const byteSize = (value: string) => value.length * 2
     const storageEstimate = await navigator.storage?.estimate()
-    if (
-      storageEstimate?.quota !== undefined &&
-      storageEstimate.usage !== undefined
-    ) {
-      const addedBytes =
-        byteSize(backupKey) +
-        byteSize(currentRaw) +
-        byteSize(ERP_STORAGE_KEY) +
-        byteSize(nextRaw) -
-        (storedRaw === null
-          ? 0
-          : byteSize(ERP_STORAGE_KEY) + byteSize(storedRaw))
+    if (storageEstimate?.quota !== undefined && storageEstimate.usage !== undefined) {
+      const addedBytes = byteSize(backupKey) + byteSize(currentRaw) + byteSize(ERP_STORAGE_KEY) + byteSize(nextRaw) -
+        (storedRaw === null ? 0 : byteSize(ERP_STORAGE_KEY) + byteSize(storedRaw))
       if (storageEstimate.usage + addedBytes > storageEstimate.quota) {
-        throw new Error(
-          "There may not be enough browser storage for both the import and its required backup. Free browser storage and try again.",
-        )
+        throw new Error("There may not be enough browser storage for both the import and its required backup. Free browser storage and try again.")
       }
     }
 
@@ -1516,10 +1533,9 @@ export function ERPProvider({
       localStorage.setItem(backupKey, currentRaw)
       localStorage.setItem(ERP_STORAGE_KEY, nextRaw)
     } catch (error) {
-      const reason =
-        error instanceof DOMException && error.name === "QuotaExceededError"
-          ? "Browser storage is full. The import was not saved; the original ERP data remains unchanged."
-          : `The import could not be saved. The original ERP data remains unchanged. ${error instanceof Error ? error.message : String(error)}`
+      const reason = error instanceof DOMException && error.name === "QuotaExceededError"
+        ? "Browser storage is full. The import was not saved; the original ERP data remains unchanged."
+        : `The import could not be saved. The original ERP data remains unchanged. ${error instanceof Error ? error.message : String(error)}`
       throw new Error(reason)
     }
 
