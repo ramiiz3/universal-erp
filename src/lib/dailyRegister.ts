@@ -226,7 +226,7 @@ export function calculateDailyRegisterSummary(input: {
 
 
 export function isValidBusinessDate(value: string): boolean {
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const date = new Date(`${value}T00:00:00.000Z`)
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
@@ -300,4 +300,111 @@ export function getCarriedForwardCash(
   if (prior.countedCash !== undefined) return validateDailyRegisterMoney(prior.countedCash, "Previous counted closing cash")
   if (prior.expectedCash !== undefined) return validateDailyRegisterMoney(prior.expectedCash, "Previous expected closing cash")
   return validateDailyRegisterMoney(fallback, "Opening cash")
+}
+ 
+export type DailyRegisterActivity = {
+  id: string
+  type: "SALE" | "PURCHASE" | "CUSTOMER_PAYMENT" | "SUPPLIER_PAYMENT" | "REFUND" | "INCOME" | "EXPENSE"
+  reference: string
+  description: string
+  method: string
+  amount: number
+  createdAt: string
+  cashImpact: number
+}
+
+export function buildDailyRegisterActivity(input: {
+  businessDate: string
+  sales: readonly (RegisterSale & { id?: string; invoiceNumber?: string; customerName?: string })[]
+  purchases?: readonly (RegisterPurchase & { id?: string; purchaseNumber?: string; supplierName?: string })[]
+  customerPayments: readonly (DatedAmount & { id?: string; reference?: string; customerName?: string })[]
+  returns: readonly (RegisterReturn & { id?: string; returnNumber?: string })[]
+  supplierInvoices: readonly ({ id?: string; billNumber?: string; supplierName?: string; payments?: (DatedAmount & { id?: string; reference?: string })[] })[]
+  cashMovements?: readonly DailyRegisterCashMovement[]
+}): DailyRegisterActivity[] {
+  const result: DailyRegisterActivity[] = []
+  for (const sale of input.sales) {
+    if (!occurredOn(sale.createdAt, input.businessDate)) continue
+    result.push({
+      id: sale.id ?? sale.invoiceNumber ?? `SALE-${sale.createdAt}`,
+      type: "SALE",
+      reference: sale.invoiceNumber ?? "Sale",
+      description: sale.customerName ?? "POS sale",
+      method: sale.paymentMethod,
+      amount: sale.total,
+      createdAt: sale.createdAt,
+      cashImpact: sale.paymentMethod === "Cash" ? sale.total : 0,
+    })
+  }
+  for (const purchase of input.purchases ?? []) {
+    if (!occurredOn(purchase.createdAt, input.businessDate)) continue
+    const method = purchase.settlementType ?? purchase.paymentMethod ?? "Not recorded"
+    result.push({
+      id: purchase.id ?? purchase.purchaseNumber ?? `PURCHASE-${purchase.createdAt}`,
+      type: "PURCHASE",
+      reference: purchase.purchaseNumber ?? "Purchase",
+      description: purchase.supplierName ?? "Supplier purchase",
+      method,
+      amount: purchase.total,
+      createdAt: purchase.createdAt,
+      cashImpact: method === "Cash" ? -purchase.total : 0,
+    })
+  }
+  for (const payment of input.customerPayments) {
+    if (!occurredOn(payment.createdAt, input.businessDate)) continue
+    result.push({
+      id: payment.id ?? payment.reference ?? `CUSTOMER-PAY-${payment.createdAt}`,
+      type: "CUSTOMER_PAYMENT",
+      reference: payment.reference ?? "Customer collection",
+      description: payment.customerName ?? "Customer payment",
+      method: payment.method,
+      amount: payment.amount,
+      createdAt: payment.createdAt ?? input.businessDate,
+      cashImpact: payment.method === "Cash" ? payment.amount : 0,
+    })
+  }
+  for (const record of input.returns) {
+    if (!occurredOn(record.createdAt, input.businessDate)) continue
+    result.push({
+      id: record.id ?? record.returnNumber ?? `REFUND-${record.createdAt}`,
+      type: "REFUND",
+      reference: record.returnNumber ?? "Sales return",
+      description: "Sales refund",
+      method: record.refundMethod,
+      amount: record.refundTotal,
+      createdAt: record.createdAt,
+      cashImpact: record.refundMethod === "Cash" ? -record.refundTotal : 0,
+    })
+  }
+  for (const invoice of input.supplierInvoices) {
+    for (const payment of invoice.payments ?? []) {
+      if (!occurredOn(payment.createdAt || payment.paymentDate, input.businessDate)) continue
+      const createdAt = payment.createdAt || payment.paymentDate || input.businessDate
+      result.push({
+        id: payment.id ?? `${invoice.id ?? invoice.billNumber ?? "SUPPLIER"}-${createdAt}-${payment.amount}`,
+        type: "SUPPLIER_PAYMENT",
+        reference: payment.reference || invoice.billNumber || "Supplier payment",
+        description: invoice.supplierName ?? "Supplier invoice settlement",
+        method: payment.method,
+        amount: payment.amount,
+        createdAt,
+        cashImpact: payment.method === "Cash" ? -payment.amount : 0,
+      })
+    }
+  }
+  for (const movement of input.cashMovements ?? []) {
+    if (movement.businessDate !== input.businessDate) continue
+    const method = movement.paymentMethod ?? "Cash"
+    result.push({
+      id: movement.id,
+      type: movement.kind === "IN" ? "INCOME" : "EXPENSE",
+      reference: movement.category,
+      description: movement.note,
+      method,
+      amount: movement.amount,
+      createdAt: movement.createdAt,
+      cashImpact: method === "Cash" ? (movement.kind === "IN" ? movement.amount : -movement.amount) : 0,
+    })
+  }
+  return result.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 }
