@@ -370,6 +370,8 @@ export type Purchase = {
   subtotal: number
   total: number
   status: "Received"
+  /** Document/GRN date; createdAt remains the actual ERP posting time. */
+  purchaseDate?: string
   /** How this goods receipt was settled at the time stock was received. */
   settlementType?: PurchaseSettlementType
   paidAmount?: number
@@ -565,6 +567,7 @@ type ERPContextValue = {
   dailyRegisters: DailyRegisterSession[]
   ensureDailyRegisterOpen: (businessDate?: string, openedBy?: string) => DailyRegisterSession
   closeDailyRegister: (input: { businessDate: string; countedCash?: number; closedBy?: string; notes?: string }) => DailyRegisterSession
+  setDailyRegisterOpeningCash: (input: { businessDate: string; openingCash: number; openedBy?: string }) => DailyRegisterSession
   dailyCashMovements: DailyRegisterCashMovement[]
   addDailyCashMovement: (input: {
     businessDate?: string
@@ -3038,6 +3041,27 @@ export function ERPProvider({
     return closed
   }
 
+  function setDailyRegisterOpeningCash(input: {
+    businessDate: string
+    openingCash: number
+    openedBy?: string
+  }): DailyRegisterSession {
+    if (!isValidBusinessDate(input.businessDate)) throw new Error("Choose a valid business date to set its opening float.")
+    assertCurrentBusinessDayOpen(input.businessDate)
+    const existing = (store.dailyRegisters ?? []).find((item) => item.businessDate === input.businessDate)
+    const session = existing ?? ensureDailyRegisterOpen(input.businessDate, input.openedBy || "System")
+    if (session.status !== "OPEN") throw new Error("This daily register is already closed.")
+    if (getDailyRegisterActivity(input.businessDate).length > 0) {
+      throw new Error("The opening float can only be changed before the first transaction of the day.")
+    }
+    const updated = { ...session, openingCash: validateDailyRegisterMoney(input.openingCash, "Opening cash") }
+    persistStore({
+      ...store,
+      dailyRegisters: [updated, ...(store.dailyRegisters ?? []).filter((item) => item.businessDate !== input.businessDate)],
+    })
+    return updated
+  }
+
   function assertCurrentBusinessDayOpen(businessDate = getBusinessDate()) {
     const current = (store.dailyRegisters ?? []).find((item) => item.businessDate === businessDate)
     if (current?.status === "CLOSED") {
@@ -3883,7 +3907,8 @@ export function ERPProvider({
       warehouseName: receivingWarehouse.name,
       locationId: receivingLocation?.id ?? null,
       locationName: receivingLocation?.name ?? "",
-      createdAt: receivedAt,
+      createdAt: new Date().toISOString(),
+      purchaseDate: receiptDate,
       subtotal,
       total: subtotal,
       status: "Received",
@@ -3933,7 +3958,7 @@ export function ERPProvider({
             actualPurchasePrice: item.actualPurchasePrice ?? item.purchasePrice,
             totalPaidCost: item.total,
             grnNumber: purchase.grnNumber ?? purchase.purchaseNumber,
-            purchaseDate: purchase.createdAt.slice(0, 10),
+            purchaseDate: purchase.purchaseDate ?? purchase.createdAt.slice(0, 10),
             lotId: item.lotId ?? null,
             conversionFactor: item.conversionFactor ?? 1,
             baseUnit: item.baseUnit ?? "",
@@ -4478,6 +4503,7 @@ export function ERPProvider({
         dailyRegisters: store.dailyRegisters ?? [],
         ensureDailyRegisterOpen,
         closeDailyRegister,
+        setDailyRegisterOpeningCash,
         dailyCashMovements: store.dailyCashMovements ?? [],
         addDailyCashMovement,
         saveDailyCashReconciliation,
