@@ -23,6 +23,7 @@ import {
   allocateSaleLots,
   calculateLotSaleTotals,
   getSaleableInventoryLots,
+  getSaleablePackageCount,
   isInventoryLotExpired,
   sortInventoryLotsByFEFO,
 } from "../lib/saleLotAllocation"
@@ -395,55 +396,73 @@ export default function POS() {
       return false
     }
 
-    // Inventory is warehouse-specific. If the selected warehouse has no
-    // saleable stock but another active warehouse does, guide the cashier
-    // to the correct warehouse. Auto-switch only before the first cart line,
-    // so a sale can never combine stock from different warehouses.
+    // A product can have some stock in a warehouse but still have too
+    // little stock to fulfil the requested selling unit. Calculate complete,
+    // non-expired units per lot (never combine two partial sealed packs).
+    const unitChoices = getUnitChoices(product)
+      .filter((choice) => choice.packaging)
+      .sort((left, right) => right.conversionFactor - left.conversionFactor)
+
+    function choiceForWarehouse(targetId: string) {
+      if (selectedPackage) {
+        const available = getSaleablePackageCount(inventoryLots, product.id, targetId, selectedPackage.conversionFactor)
+        return available >= requestedQuantity
+          ? { packaging: selectedPackage, factor: selectedPackage.conversionFactor, available }
+          : null
+      }
+
+      const baseAvailable = getSaleablePackageCount(inventoryLots, product.id, targetId, 1)
+      if (baseAvailable >= requestedQuantity) {
+        return { packaging: undefined, factor: 1, available: baseAvailable }
+      }
+
+      const fallback = unitChoices.find((choice) =>
+        getSaleablePackageCount(inventoryLots, product.id, targetId, choice.conversionFactor) >= requestedQuantity,
+      )
+      if (!fallback?.packaging) return null
+      return {
+        packaging: fallback.packaging,
+        factor: fallback.conversionFactor,
+        available: getSaleablePackageCount(inventoryLots, product.id, targetId, fallback.conversionFactor),
+      }
+    }
+
+    const warehouseOrder = [
+      ...activeWarehouses.filter((warehouse) => warehouse.id === warehouseId),
+      ...activeWarehouses.filter((warehouse) => warehouse.id !== warehouseId),
+    ]
+    const availableWarehouse = warehouseOrder
+      .map((warehouse) => ({
+        warehouse,
+        choice: choiceForWarehouse(warehouse.id),
+      }))
+      .find((entry) => entry.choice !== null)
+
+    if (!availableWarehouse) {
+      const rawStock = inventoryLots
+        .filter((lot) => lot.productId === product.id && lot.quantity > 0)
+        .reduce((sum, lot) => sum + lot.quantity, 0)
+      const saleableStock = activeWarehouses.reduce((sum, warehouse) =>
+        sum + getSaleableInventoryLots(inventoryLots, product.id, warehouse.id)
+          .reduce((warehouseSum, lot) => warehouseSum + lot.quantity, 0), 0)
+      setError(rawStock > 0 && saleableStock <= 0
+        ? `Stock exists for ${product.name}, but it is expired or not assigned to an active warehouse. Check the batch expiry and warehouse in Inventory.`
+        : `There is not enough stock in a single batch to add 1 ${selectedPackage?.unit ?? product.unit?.trim() ?? "Unit"}. Check the available stock units or packaging conversion.`)
+      return false
+    }
+
     let targetWarehouseId = warehouseId
-    const selectedWarehouseStock = getSaleableInventoryLots(inventoryLots, product.id, targetWarehouseId)
-      .reduce((sum, lot) => sum + lot.quantity, 0)
-    if (selectedWarehouseStock <= 0) {
-      const alternativeWarehouse = activeWarehouses
-        .filter((warehouse) => warehouse.id !== targetWarehouseId)
-        .map((warehouse) => ({
-          warehouse,
-          quantity: getSaleableInventoryLots(inventoryLots, product.id, warehouse.id)
-            .reduce((sum, lot) => sum + lot.quantity, 0),
-        }))
-        .find((entry) => entry.quantity > 0)
-
-      if (!alternativeWarehouse) {
-        const rawStock = inventoryLots
-          .filter((lot) => lot.productId === product.id && lot.quantity > 0)
-          .reduce((sum, lot) => sum + lot.quantity, 0)
-        setError(rawStock > 0
-          ? `Stock exists for ${product.name}, but it is expired or not in an active warehouse. Check Inventory and the lot expiry / warehouse assignment.`
-          : `No stock is available for ${product.name} in any active warehouse.`)
-        return false
-      }
-
+    if (availableWarehouse.warehouse.id !== warehouseId) {
       if (cart.length > 0) {
-        setError(`${product.name} has ${formatQuantity(alternativeWarehouse.quantity)} ${product.unit?.trim() || "unit"} in ${alternativeWarehouse.warehouse.name}. This sale is assigned to ${activeWarehouses.find((warehouse) => warehouse.id === warehouseId)?.name || "another warehouse"}. Complete or clear this sale before switching warehouses.`)
+        setError(`${product.name} can be sold from ${availableWarehouse.warehouse.name}, but this sale is assigned to ${activeWarehouses.find((warehouse) => warehouse.id === warehouseId)?.name || "another warehouse"}. Complete or clear this sale before switching warehouses.`)
         return false
       }
-
-      targetWarehouseId = alternativeWarehouse.warehouse.id
+      targetWarehouseId = availableWarehouse.warehouse.id
       setWarehouseId(targetWarehouseId)
     }
 
-    let effectivePackage = selectedPackage
-    let factor = effectivePackage?.conversionFactor ?? 1
-    if (!effectivePackage) {
-      const baseAvailable = getAvailableUomQuantity(product.id, 1, undefined, targetWarehouseId)
-      if (baseAvailable < requestedQuantity) {
-        const fallback = getUnitChoices(product)
-          .filter((choice) => choice.packaging)
-          .sort((left, right) => right.conversionFactor - left.conversionFactor)
-          .find((choice) => getAvailableUomQuantity(product.id, choice.conversionFactor, undefined, targetWarehouseId) >= requestedQuantity)
-        if (fallback?.packaging) effectivePackage = fallback.packaging
-        factor = effectivePackage?.conversionFactor ?? 1
-      }
-    }
+    const effectivePackage = availableWarehouse.choice!.packaging
+    const factor = availableWarehouse.choice!.factor
     if (!Number.isFinite(factor) || factor <= 0) {
       setError("This product has an invalid selling-unit conversion.")
       return false
