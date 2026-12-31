@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
+  buildDailyRegisterSession,
   calculateDailyRegisterSummary,
+  closeDailyRegisterSession,
   getBusinessDate,
+  getCarriedForwardCash,
   validateDailyRegisterMoney,
 } from "./dailyRegister"
 
@@ -92,6 +95,72 @@ describe("daily cash register", () => {
     })
     expect(summary.supplierPayments.cash).toBe(12)
     expect(summary.expectedCash).toBe(38)
+  })
+
+  it("tracks cash, card, credit and consignment purchases separately", () => {
+    const summary = calculateDailyRegisterSummary({
+      businessDate,
+      openingCash: 100,
+      sales: [],
+      purchases: [
+        { createdAt: timestamp, total: 50, settlementType: "Cash" },
+        { createdAt: timestamp, total: 30, settlementType: "Card" },
+        { createdAt: timestamp, total: 40, settlementType: "Credit" },
+        { createdAt: timestamp, total: 70, settlementType: "Consignment" },
+      ],
+      customerPayments: [],
+      returns: [],
+      supplierInvoices: [],
+    })
+    expect(summary.purchases.cash).toBe(50)
+    expect(summary.purchases.card).toBe(30)
+    expect(summary.purchases.credit).toBe(40)
+    expect(summary.purchases.consignment).toBe(70)
+    expect(summary.purchases.total).toBe(190)
+    expect(summary.expectedCash).toBe(50)
+  })
+
+  it("opens a daily register and carries the counted closing float forward", () => {
+    const opened = buildDailyRegisterSession({
+      businessDate,
+      openingCash: 25,
+      openedBy: "Cashier",
+      now: new Date("2026-11-23T08:00:00.000Z"),
+    })
+    expect(opened).toMatchObject({ businessDate, openingCash: 25, status: "OPEN", openedBy: "Cashier" })
+    const summary = calculateDailyRegisterSummary({
+      businessDate,
+      openingCash: 25,
+      sales: [],
+      customerPayments: [],
+      returns: [],
+      supplierInvoices: [],
+    })
+    const closed = closeDailyRegisterSession({
+      session: opened,
+      summary,
+      countedCash: 20,
+      closedBy: "Manager",
+      now: new Date("2026-11-23T18:00:00.000Z"),
+    })
+    expect(closed).toMatchObject({ status: "CLOSED", expectedCash: 25, countedCash: 20, cashDifference: -5 })
+    expect(getCarriedForwardCash([closed], "2026-11-24")).toBe(20)
+  })
+
+  it("uses expected close when no count was entered and never carries a negative physical float", () => {
+    const session = buildDailyRegisterSession({ businessDate, openingCash: 10 })
+    const summary = calculateDailyRegisterSummary({
+      businessDate,
+      openingCash: 10,
+      sales: [],
+      purchases: [{ createdAt: timestamp, total: 25, settlementType: "Cash" }],
+      customerPayments: [],
+      returns: [],
+      supplierInvoices: [],
+    })
+    const closed = closeDailyRegisterSession({ session, summary })
+    expect(closed.expectedCash).toBe(-15)
+    expect(getCarriedForwardCash([closed], "2026-11-24")).toBe(0)
   })
 
   it("rejects negative and non-finite cash entries", () => {
