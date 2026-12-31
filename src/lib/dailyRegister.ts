@@ -223,3 +223,81 @@ export function calculateDailyRegisterSummary(input: {
     expectedCash,
   }
 }
+
+
+export function isValidBusinessDate(value: string): boolean {
+  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+export function getPreviousBusinessDate(value: string): string {
+  if (!isValidBusinessDate(value)) throw new Error("Choose a valid business date.")
+  const date = new Date(`${value}T00:00:00.000Z`)
+  date.setUTCDate(date.getUTCDate() - 1)
+  return date.toISOString().slice(0, 10)
+}
+
+export function buildDailyRegisterSession(input: {
+  businessDate: string
+  openingCash: number
+  openedBy?: string
+  now?: Date
+}): DailyRegisterSession {
+  if (!isValidBusinessDate(input.businessDate)) throw new Error("Choose a valid business date to open.")
+  const openingCash = validateDailyRegisterMoney(input.openingCash, "Opening cash")
+  const now = input.now ?? new Date()
+  return {
+    id: `REGISTER-${input.businessDate}`,
+    businessDate: input.businessDate,
+    openedAt: now.toISOString(),
+    openedBy: (input.openedBy ?? "System").trim() || "System",
+    openingCash,
+    status: "OPEN",
+  }
+}
+
+/** Close a day using the calculated drawer amount; an actual count is optional. */
+export function closeDailyRegisterSession(input: {
+  session: DailyRegisterSession
+  summary: DailyRegisterSummary
+  countedCash?: number
+  closedBy?: string
+  notes?: string
+  now?: Date
+}): DailyRegisterSession {
+  if (input.session.status === "CLOSED") return input.session
+  const expectedCash = validateDailyRegisterMoney(input.summary.expectedCash, "Expected closing cash")
+  const countedCash = input.countedCash === undefined
+    ? undefined
+    : validateDailyRegisterMoney(input.countedCash, "Counted closing cash")
+  const closedBy = (input.closedBy ?? "").trim()
+  return {
+    ...input.session,
+    status: "CLOSED",
+    closedAt: (input.now ?? new Date()).toISOString(),
+    closedBy,
+    expectedCash,
+    ...(countedCash === undefined ? {} : {
+      countedCash,
+      cashDifference: roundMoney(countedCash - expectedCash),
+    }),
+    notes: (input.notes ?? "").trim(),
+    summary: input.summary,
+  }
+}
+
+/** Pick the most recent closing balance to carry into the next business date. */
+export function getCarriedForwardCash(
+  sessions: readonly DailyRegisterSession[],
+  targetBusinessDate: string,
+  fallback = 0,
+): number {
+  const prior = [...sessions]
+    .filter((session) => session.businessDate < targetBusinessDate)
+    .sort((a, b) => b.businessDate.localeCompare(a.businessDate))[0]
+  if (!prior) return validateDailyRegisterMoney(fallback, "Opening cash")
+  if (prior.countedCash !== undefined) return validateDailyRegisterMoney(prior.countedCash, "Previous counted closing cash")
+  if (prior.expectedCash !== undefined) return validateDailyRegisterMoney(prior.expectedCash, "Previous expected closing cash")
+  return validateDailyRegisterMoney(fallback, "Opening cash")
+}
