@@ -1,9 +1,10 @@
+import { getBusinessDate } from "../lib/dailyRegister"
 import { Fragment, useMemo, useState } from "react"
 import { CheckCircle2, Plus, ReceiptText, Wallet } from "lucide-react"
 import { useERP } from "../context/ERPContext"
 import type { SupplierInvoicePaymentMethod } from "../lib/supplierInvoices"
 
-const today = () => new Date().toISOString().slice(0, 10)
+const today = () => getBusinessDate()
 const money = (value: number) => `AED ${value.toLocaleString("en-AE", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const dateLabel = (value: string) => value ? new Date(`${value}T00:00:00`).toLocaleDateString("en-GB") : "—"
 
@@ -36,7 +37,7 @@ export default function SupplierInvoices() {
 
   const eligiblePurchases = useMemo(() => purchases.filter((purchase) => {
     const alreadyLinked = supplierInvoices.some((invoice) => invoice.purchaseIds.includes(purchase.id))
-    if (alreadyLinked) return false
+    if (alreadyLinked || purchase.paymentMethod) return false
     if (!supplierId) return false
     const supplier = suppliers.find((item) => item.id === supplierId)
     if (!supplier) return false
@@ -48,7 +49,7 @@ export default function SupplierInvoices() {
   const selectedPurchases = eligiblePurchases.filter((purchase) => purchaseIds.includes(purchase.id))
   const selectedInvoice = supplierInvoices.find((invoice) => invoice.id === selectedInvoiceId)
   const outstandingTotal = supplierInvoices.reduce((sum, invoice) => sum + invoice.balance, 0)
-  const overdueInvoices = supplierInvoices.filter((invoice) => invoice.balance > 0 && invoice.dueDate < today())
+  const overdueInvoices = supplierInvoices.filter((invoice) => invoice.balance > 0 && invoice.dueDate && invoice.dueDate < today())
   const unpaidInvoices = supplierInvoices.filter((invoice) => invoice.status === "UNPAID").length
   const paidTotal = supplierInvoices.reduce((sum, invoice) => sum + invoice.paidAmount, 0)
 
@@ -141,13 +142,18 @@ export default function SupplierInvoices() {
               <ReceiptText className="h-6 w-6 text-slate-700" />
               <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Supplier Invoices & Payables</h1>
             </div>
-            <p className="mt-1 text-sm text-slate-500">Register supplier bills, track due dates and record full or partial payments.</p>
+            <p className="mt-1 text-sm text-slate-500">New purchases create bills automatically. You can register older receipts and record full or partial payments here.</p>
           </div>
           <button type="button" onClick={() => { resetInvoiceForm(); setShowInvoiceForm(true) }} className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700">
             <Plus className="h-4 w-4" /> Register supplier invoice
           </button>
         </div>
 
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
+          <strong>Consignment due {money(supplierInvoices.filter(i => i.purchaseMethod === "Consignment").reduce((sum,i)=>sum+i.balance,0))}</strong>
+          {" · "}Supplier credits {money(supplierInvoices.reduce((sum,i)=>sum+(i.supplierCredit ?? 0),0))}
+          <p className="mt-1 text-xs">Purchases create bills automatically. Consignment balances follow batch sales and returns. Credits after payment stay on the original bill for settlement with the supplier.</p>
+        </div>
         <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-sm text-slate-500">Outstanding payables</p><p className="mt-2 text-2xl font-semibold text-slate-900">{money(outstandingTotal)}</p></div>
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><p className="text-sm text-slate-500">Overdue invoices</p><p className="mt-2 text-2xl font-semibold text-rose-700">{overdueInvoices.length}</p></div>
@@ -163,16 +169,16 @@ export default function SupplierInvoices() {
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {supplierInvoices.map((invoice) => {
-                  const overdue = invoice.balance > 0 && invoice.dueDate < today()
+                  const overdue = invoice.balance > 0 && invoice.dueDate && invoice.dueDate < today()
                   return <Fragment key={invoice.id}>
                     <tr>
-                      <td className="px-5 py-4"><p className="font-semibold text-slate-900">{invoice.billNumber}</p><p className="mt-1 text-xs text-slate-500">{invoice.invoiceNumber}</p></td>
+                      <td className="px-5 py-4"><p className="font-semibold text-slate-900">{invoice.billNumber}</p><p className="mt-1 text-xs text-slate-500">{invoice.invoiceNumber}</p><p className="mt-1 text-xs text-emerald-800">{invoice.purchaseMethod}</p></td>
                       <td className="px-5 py-4 text-sm">{invoice.supplierName}</td>
                       <td className="px-5 py-4 text-sm"><p>{invoice.purchaseNumbers.join(", ")}</p>{invoice.purchaseOrderNumbers.length > 0 && <p className="mt-1 text-xs text-slate-500">PO: {invoice.purchaseOrderNumbers.join(", ")}</p>}</td>
-                      <td className="px-5 py-4 text-sm"><p>{dateLabel(invoice.invoiceDate)}</p><p className={`mt-1 text-xs ${overdue ? "font-semibold text-rose-700" : "text-slate-500"}`}>Due {dateLabel(invoice.dueDate)}{overdue ? " · Overdue" : ""}</p></td>
+                      <td className="px-5 py-4 text-sm"><p>{dateLabel(invoice.invoiceDate)}</p><p className={`mt-1 text-xs ${overdue ? "font-semibold text-rose-700" : "text-slate-500"}`}>{invoice.dueDate ? "Due " + dateLabel(invoice.dueDate) : "As sold"}{overdue ? " · Overdue" : ""}</p></td>
                       <td className="px-5 py-4 text-sm font-medium">{money(invoice.amount)}</td>
-                      <td className="px-5 py-4 text-sm font-semibold">{money(invoice.balance)}</td>
-                      <td className="px-5 py-4"><span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${invoice.status === "PAID" ? "bg-emerald-50 text-emerald-700" : overdue ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-700"}`}>{statusLabel(invoice.status)}</span></td>
+                      <td className="px-5 py-4 text-sm font-semibold">{money(invoice.balance)}{!!invoice.supplierCredit && <p className="text-xs text-emerald-800">Credit {money(invoice.supplierCredit)}</p>}</td>
+                      <td className="px-5 py-4"><span className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${invoice.status === "PAID" ? "bg-emerald-50 text-emerald-700" : overdue ? "bg-rose-50 text-rose-700" : "bg-amber-50 text-amber-700"}`}>{invoice.purchaseMethod === "Consignment" && !invoice.amount ? "Nothing due" : statusLabel(invoice.status)}</span></td>
                       <td className="px-5 py-4"><div className="flex justify-end gap-2">
                         <button type="button" onClick={() => setExpandedInvoiceId(expandedInvoiceId === invoice.id ? null : invoice.id)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">Payments ({invoice.payments.length})</button>
                         {invoice.balance > 0 && <button type="button" onClick={() => openPayment(invoice.id)} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white">Record payment</button>}
@@ -184,7 +190,7 @@ export default function SupplierInvoices() {
                     </td></tr>}
                   </Fragment>
                 })}
-                {supplierInvoices.length === 0 && <tr><td colSpan={8} className="px-5 py-14 text-center text-sm text-slate-500">No supplier invoices registered yet. Register a bill against one or more existing purchase receipts.</td></tr>}
+                {supplierInvoices.length === 0 && <tr><td colSpan={8} className="px-5 py-14 text-center text-sm text-slate-500">No supplier bills yet. Receive a purchase to create the first bill.</td></tr>}
               </tbody>
             </table>
           </div>
@@ -192,7 +198,7 @@ export default function SupplierInvoices() {
 
         <div className="mt-4 flex items-start gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500">
           <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-          Supplier invoice registration and payment tracking do not change inventory. This register is an Accounts Payable subledger; general-ledger and cash/bank account posting will be integrated in the Accounting phase.
+          Supplier payments appear in the Daily Register. Only cash payments affect the drawer. General ledger posting is separate.
         </div>
       </div>
 

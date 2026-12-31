@@ -40,6 +40,7 @@ export type DailyRegisterSession = {
 export type DailyRegisterCashMovement = {
   id: string
   businessDate: string
+  method?: "Cash" | "Card" | "Bank Transfer" | "Credit"
   kind: DailyCashMovementKind
   category: string
   amount: number
@@ -47,7 +48,7 @@ export type DailyRegisterCashMovement = {
   createdAt: string
 }
 
-type DatedAmount = { amount: number; createdAt?: string; paymentDate?: string; method: string }
+type DatedAmount = { businessDate?: string; amount: number; createdAt?: string; paymentDate?: string; method: string }
 type RegisterSale = { createdAt: string; total: number; paymentMethod: string }
 type RegisterReturn = { createdAt: string; refundTotal: number; refundMethod: string }
 type RegisterSupplierInvoice = { payments?: DatedAmount[] }
@@ -57,16 +58,23 @@ const roundMoney = (value: number) =>
 
 export const DEFAULT_BUSINESS_TIME_ZONE = "Asia/Dubai"
 
+const formatters = new Map<string, Intl.DateTimeFormat>()
+
 export function getBusinessDate(
   date = new Date(),
   timeZone = DEFAULT_BUSINESS_TIME_ZONE,
 ): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
+  let formatter = formatters.get(timeZone)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).formatToParts(date)
+    })
+    formatters.set(timeZone, formatter)
+  }
+  const parts = formatter.formatToParts(date)
   const year = parts.find((part) => part.type === "year")?.value
   const month = parts.find((part) => part.type === "month")?.value
   const day = parts.find((part) => part.type === "day")?.value
@@ -146,13 +154,13 @@ export function calculateDailyRegisterSummary(input: {
 
   for (const invoice of input.supplierInvoices) {
     for (const payment of invoice.payments ?? []) {
-      if (!occurredOn(payment.createdAt || payment.paymentDate, input.businessDate)) continue
+      if (!occurredOn(payment.businessDate || payment.createdAt || payment.paymentDate, input.businessDate)) continue
       addAmount(supplierPayments, payment.method, payment.amount)
     }
   }
 
   const cashMovements = (input.cashMovements ?? []).filter(
-    (movement) => movement.businessDate === input.businessDate,
+    (movement) => movement.businessDate === input.businessDate && (movement.method ?? "Cash") === "Cash",
   )
   const otherCashIn = roundMoney(cashMovements
     .filter((movement) => movement.kind === "IN")

@@ -1,3 +1,7 @@
+import { resolveBarcode } from "../lib/productBarcode"
+import PurchasePayment from "../components/PurchasePayment"
+import { unsetTerms } from "../lib/purchaseSettlement"
+import { getBusinessDate } from "../lib/dailyRegister"
 import { useEffect, useMemo, useState } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import type { FormEvent } from "react"
@@ -66,8 +70,9 @@ export default function Purchasing() {
   const [searchFrom, setSearchFrom] = useState("")
   const [searchTo, setSearchTo] = useState("")
   const [supplierId, setSupplierId] = useState(initialPurchaseDraft?.supplierId ?? "")
+  const [terms, setTerms] = useState(initialPurchaseDraft?.terms ?? unsetTerms)
   const [supplierInvoice, setSupplierInvoice] = useState(initialPurchaseDraft?.supplierInvoice ?? "")
-  const [purchaseDate, setPurchaseDate] = useState(initialPurchaseDraft?.purchaseDate ?? new Date().toISOString().slice(0, 10))
+  const [purchaseDate, setPurchaseDate] = useState(initialPurchaseDraft?.purchaseDate ?? getBusinessDate())
   const [grnNumber, setGrnNumber] = useState(initialPurchaseDraft?.grnNumber ?? "")
   const [bonusQuantity, setBonusQuantity] = useState(initialPurchaseDraft?.bonusQuantity ?? "0")
   const [mrp, setMrp] = useState(initialPurchaseDraft?.mrp ?? "")
@@ -117,6 +122,7 @@ export default function Purchasing() {
         return (
           purchase.purchaseNumber.toLowerCase().includes(query) ||
           (purchase.grnNumber ?? "").toLowerCase().includes(query) ||
+          purchase.paymentMethod?.toLowerCase().includes(query) ||
           purchase.supplierName.toLowerCase().includes(query) ||
           purchase.supplierInvoice.toLowerCase().includes(query) ||
           purchase.items.some((item) =>
@@ -141,7 +147,8 @@ export default function Purchasing() {
   function resetForm() {
     setSupplierId("")
     setSupplierInvoice("")
-    setPurchaseDate(new Date().toISOString().slice(0, 10))
+    setTerms(unsetTerms)
+    setPurchaseDate(getBusinessDate())
     setGrnNumber("")
     setBonusQuantity("0")
     setMrp("")
@@ -165,6 +172,7 @@ export default function Purchasing() {
   function minimiseAndAddProduct() {
     try {
       savePurchaseDraft({
+        terms,
         supplierId,
         supplierInvoice,
         purchaseDate,
@@ -209,6 +217,7 @@ export default function Purchasing() {
     if (!showForm) return
     try {
       savePurchaseDraft({
+        terms,
         supplierId,
         supplierInvoice,
         purchaseDate,
@@ -230,7 +239,7 @@ export default function Purchasing() {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not save the purchase draft.")
     }
-  }, [showForm, supplierId, supplierInvoice, grnNumber, bonusQuantity, mrp, barcode, selectedProductId, quantity, purchasePrice, selectedPackageId, batch, expiry, lines, warehouseId, locationId])
+  }, [showForm, terms, purchaseDate, supplierId, supplierInvoice, grnNumber, bonusQuantity, mrp, barcode, selectedProductId, quantity, purchasePrice, selectedPackageId, batch, expiry, lines, warehouseId, locationId])
 
   function selectProduct(productId: string) {
     setSelectedProductId(productId)
@@ -247,11 +256,11 @@ export default function Purchasing() {
   }
 
 
-  function selectPackage(packageId: string) {
+  function selectPackage(packageId: string, productId = selectedProductId) {
     setSelectedPackageId(packageId)
 
     const product = products.find(
-      (item) => item.id === selectedProductId,
+      (item) => item.id === productId,
     )
 
     if (!product) return
@@ -278,17 +287,17 @@ export default function Purchasing() {
 
     if (!code) return
 
-    const product = products.find((item) =>
-      item.barcode.trim().toLowerCase() === code ||
-      (item.alternateBarcodes || []).some(
-        (value) => value.trim().toLowerCase() === code,
-      ) ||
-      (item.packagings || []).some(
-        (packaging) => packaging.barcode?.trim().toLowerCase() === code,
-      ),
-    )
-
+    let match
+    try {
+      match = resolveBarcode(products, code)
+    } catch (error) {
+      selectProduct("")
+      setError(error instanceof Error ? error.message : String(error))
+      return
+    }
+    const product = match?.product
     if (!product) {
+      selectProduct("")
       setError(
         `No product found for barcode ${barcode}. Add the product in Products first.`,
       )
@@ -298,12 +307,10 @@ export default function Purchasing() {
     setError("")
     selectProduct(product.id)
 
-    const matchedPackage = product.packagings?.find(
-      (item) => item.barcode?.trim().toLowerCase() === code,
-    )
+    const matchedPackage = match?.pack
 
     if (matchedPackage) {
-      selectPackage(matchedPackage.id)
+      selectPackage(matchedPackage.id, product.id)
     }
 
     setBarcode("")
@@ -455,7 +462,10 @@ export default function Purchasing() {
     }
 
     try {
+      if (!terms.method) throw new Error("Choose a purchase payment type.")
       const purchase = createPurchase({
+        paymentMethod: terms.method,
+        dueDate: terms.dueDate,
         supplierId: selectedSupplier.id,
         supplierName: selectedSupplier.name,
         supplierInvoice,
@@ -605,7 +615,7 @@ export default function Purchasing() {
                   </th>
 
                   <th className="px-5 py-4 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Status
+                    Payment
                   </th>
 
                   <th className="px-5 py-4 text-right text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -655,7 +665,7 @@ export default function Purchasing() {
 
                     <td className="px-5 py-4">
                       <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-                        {purchase.status}
+                        {purchase.paymentMethod ?? purchase.status}
                       </span>
                     </td>
 
@@ -754,6 +764,7 @@ export default function Purchasing() {
                 )}
 
                 <div className="grid gap-4 md:grid-cols-2">
+                  <PurchasePayment terms={terms} onChange={setTerms} date={purchaseDate} />
                   <div>
                     <div className="mb-2 flex items-center justify-between gap-3">
                       <label className="block text-sm font-medium text-slate-700">
@@ -832,6 +843,7 @@ export default function Purchasing() {
                     <label className="mb-2 block text-sm font-medium text-slate-700">Purchase Date</label>
                     <input
                       type="date"
+                      max={getBusinessDate()}
                       value={purchaseDate}
                       onChange={(event) => setPurchaseDate(event.target.value)}
                       className="h-11 w-full rounded-xl border border-slate-200 px-4 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
@@ -1247,7 +1259,7 @@ export default function Purchasing() {
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                     <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Purchase Details</p>
                     <p className="mt-2 text-sm text-slate-700">Date: {formatDate(selectedPurchase.createdAt)}</p>
-                    <p className="mt-1 text-sm text-slate-700">Status: {selectedPurchase.status}</p>
+                    <p className="mt-1 text-sm text-slate-700">Status: {selectedPurchase.status} · {selectedPurchase.paymentMethod ?? "Payment unspecified"}</p>
                   </div>
                 </div>
 

@@ -644,7 +644,12 @@ export default function Products() {
     }
 
     const { id, ...productData } = barcodeProduct
-    updateProduct(id, { ...productData, barcode: nextBarcode })
+    try {
+      updateProduct(id, { ...productData, barcode: nextBarcode })
+    } catch (error) {
+      setBarcodeError(error instanceof Error ? error.message : String(error))
+      return
+    }
     setBarcodeProduct({ ...barcodeProduct, barcode: nextBarcode })
     setBarcodeError("")
   }

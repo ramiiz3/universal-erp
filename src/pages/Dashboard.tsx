@@ -1,3 +1,6 @@
+import { businessDays, dateKey } from "../lib/businessDays"
+import { getSalePaymentSummary } from "../lib/customerPayments"
+import { useBusinessDate } from "../lib/useBusinessDate"
 import { useMemo, useState } from "react"
 import type { ReactNode } from "react"
 import { Link } from "react-router-dom"
@@ -72,6 +75,7 @@ function formatDate(value: string) {
     day: "2-digit",
     month: "short",
     year: "numeric",
+    timeZone: "Asia/Dubai",
     hour: "2-digit",
     minute: "2-digit",
   })
@@ -82,7 +86,7 @@ function formatCompactDate(date: Date) {
 }
 
 function isWithinBounds(value: string, start: Date | null, end: Date | null) {
-  const timestamp = new Date(value).getTime()
+  const timestamp = parseDateInput(dateKey(value))?.getTime() ?? Number.NaN
   if (!Number.isFinite(timestamp)) return false
   if (start && timestamp < start.getTime()) return false
   if (end && timestamp > end.getTime()) return false
@@ -95,7 +99,12 @@ function safeNumber(value: unknown) {
 }
 
 export default function Dashboard() {
-  const { products, inventoryLots, inventoryMovements, customers, sales, purchases } = useERP()
+  const erp = useERP()
+  const { products, inventoryLots, inventoryMovements, customers, sales, purchases, supplierInvoices } = erp
+  const businessDate = useBusinessDate()
+  const day = useMemo(() => businessDays(erp, businessDate)[0], [erp, businessDate])
+  const payable = supplierInvoices.reduce((sum, bill) => sum + bill.balance, 0)
+  const consignmentDue = supplierInvoices.filter(bill=>bill.purchaseMethod === "Consignment").reduce((sum,bill)=>sum+bill.balance,0)
   const { theme } = useTheme()
   const darkMode = theme === "dark"
   const settings = useMemo(() => getERPSettings(), [])
@@ -112,7 +121,7 @@ export default function Dashboard() {
     }
   }
 
-  const today = startOfDay(new Date())
+  const today = parseDateInput(businessDate)!
   const thirtyDaysAgo = new Date(today)
   thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29)
   const [period, setPeriod] = useState<Period>("30d")
@@ -120,7 +129,7 @@ export default function Dashboard() {
   const [customTo, setCustomTo] = useState(toDateInput(today))
 
   const bounds = useMemo(() => {
-    const now = new Date()
+    const now = parseDateInput(businessDate)!
     const end = new Date(now)
     if (period === "today") return { start: startOfDay(now), end }
     if (period === "7d") {
@@ -137,7 +146,7 @@ export default function Dashboard() {
       return { start: parseDateInput(customFrom), end: parseDateInput(customTo, true) }
     }
     return { start: null, end: null }
-  }, [period, customFrom, customTo])
+  }, [period, customFrom, customTo, businessDate])
 
   const periodSales = useMemo(() => sales.filter((sale) => isWithinBounds(sale.createdAt, bounds.start, bounds.end)), [sales, bounds])
   const periodPurchases = useMemo(() => purchases.filter((purchase) => isWithinBounds(purchase.createdAt, bounds.start, bounds.end)), [purchases, bounds])
@@ -237,27 +246,27 @@ export default function Dashboard() {
 
   const salesTrend = useMemo(() => {
     const days = 14
-    const trendStart = startOfDay(new Date())
+    const trendStart = parseDateInput(businessDate)!
     trendStart.setDate(trendStart.getDate() - (days - 1))
-    const trendSales = sales.filter((sale) => sale.status !== "Refunded" && isWithinBounds(sale.createdAt, trendStart, new Date()))
+    const trendSales = sales.filter((sale) => sale.status !== "Refunded" && isWithinBounds(sale.createdAt, trendStart, parseDateInput(businessDate)))
     const result: { label: string; sales: number }[] = []
     for (let index = days - 1; index >= 0; index -= 1) {
-      const date = startOfDay(new Date())
+      const date = parseDateInput(businessDate)!
       date.setDate(date.getDate() - index)
       const key = date.getTime()
       const amount = trendSales
-        .filter((sale) => startOfDay(new Date(sale.createdAt)).getTime() === key)
+        .filter((sale) => parseDateInput(dateKey(sale.createdAt))?.getTime() === key)
         .reduce((sum, sale) => sum + safeNumber(sale.total), 0)
       result.push({ label: formatCompactDate(date), sales: Number(amount.toFixed(2)) })
     }
     return result
-  }, [sales])
+  }, [sales, businessDate])
 
   const totalUnitsSold = completedSales.reduce((sum, sale) =>
     sum + sale.items.reduce((itemSum, item) => itemSum + safeNumber(item.quantity), 0), 0)
-  const pendingCredit = completedSales
+  const pendingCredit = sales
     .filter((sale) => sale.status === "Pending")
-    .reduce((sum, sale) => sum + safeNumber(sale.total), 0)
+    .reduce((sum, sale) => sum + getSalePaymentSummary(sale, erp.customerPayments).outstandingAmount, 0)
   const dateLabel = period === "today" ? "Today" : period === "7d" ? "Last 7 days" : period === "30d" ? "Last 30 days" : period === "all" ? "All time" : "Selected dates"
   const chartGrid = darkMode ? "#33443a" : "#E5E7EB"
   const chartAxisText = darkMode ? "#aebbb2" : "#64748B"
@@ -282,7 +291,7 @@ export default function Dashboard() {
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
               <CalendarDays size={16} />
-              {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "2-digit", month: "long", year: "numeric" })}
+              {today.toLocaleDateString("en-GB", { weekday: "long", day: "2-digit", month: "long", year: "numeric" })}
             </div>
             <select value={period} onChange={(event) => setPeriod(event.target.value as Period)} aria-label="Dashboard date range" className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
               <option value="today">Today</option>
@@ -293,6 +302,19 @@ export default function Dashboard() {
             </select>
           </div>
         </header>
+
+        <Link to="/daily-register" className="block rounded-2xl bg-emerald-950 p-5 text-white">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold">
+            <span>Today · Dubai · {businessDate} · {day.status}</span>
+            <span className="text-emerald-200">Daily summary and cash count →</span>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
+            {([["Opening cash", day.summary.openingCash], ["Net sales", day.summary.sales.total - day.summary.refunds.total],
+              ["Credit sales", day.summary.sales.credit], ["Other income", day.income], ["Expenses", day.expenses],
+              ["Expected close", day.summary.expectedCash]] as const).map(([title,value]) =>
+              <div key={title}><p className="text-xs text-emerald-100">{title}</p><p className="mt-1 font-semibold tabular-nums">{money(value)}</p></div>)}
+          </div>
+        </Link>
 
         {period === "custom" && (
           <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -305,13 +327,13 @@ export default function Dashboard() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard title="Sales value" value={money(salesRevenue)} note={`${completedSales.length} transactions · ${dateLabel}`} icon={CircleDollarSign} tone="emerald" />
           <MetricCard title="Average order value" value={money(averageOrder)} note="Average per non-refunded sale" icon={ShoppingCart} tone="blue" />
-          <MetricCard title="Purchase expenditure" value={money(purchaseSpend)} note={`${periodPurchases.length} purchases · ${dateLabel}`} icon={ShoppingBag} tone="violet" />
-          <MetricCard title="Inventory valuation" value={money(inventoryValue)} note={`${inventoryUnits.toLocaleString()} units · valued at recorded lot purchase cost`} icon={Boxes} tone="amber" />
+          <MetricCard title="Receipt value" value={money(purchaseSpend)} note={`${periodPurchases.length} purchases · ${dateLabel}`} icon={ShoppingBag} tone="violet" />
+          <MetricCard title="Inventory valuation" value={money(inventoryValue)} note={`${inventoryUnits.toLocaleString()} units on site · includes consignment`} icon={Boxes} tone="amber" />
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard title="Recorded cost of sales" value={costCoverage.costed ? money(costCoverage.cogs) : "Not available"} note={costCoverage.costed ? `Cost snapshots available for ${costCoverage.coverage.toFixed(0)}% of sale lines` : "No cost snapshots recorded"} icon={TrendingUp} tone="emerald" />
-          <MetricCard title="Outstanding credit (recorded)" value={money(pendingCredit)} note="Sales marked Pending; not an aged receivables ledger" icon={Clock3} tone="amber" />
+          <MetricCard title="Outstanding credit (recorded)" value={money(pendingCredit)} note="All unpaid customer balances after collections" icon={Clock3} tone="amber" />
           <MetricCard title="Customers" value={totalCustomers.toLocaleString()} note="Customer records in this workspace" icon={Users} tone="blue" />
           <MetricCard title="Low-stock products" value={lowStockProducts.length.toLocaleString()} note="At or below minimum stock level" icon={AlertTriangle} tone="rose" />
         </div>
@@ -394,7 +416,7 @@ export default function Dashboard() {
           </Panel>
 
           <Panel title="Purchasing activity" description={`${dateLabel} · recorded purchases`} icon={ShoppingBag} action={<Link to="/purchasing" className="text-xs font-semibold text-emerald-700 hover:underline dark:text-emerald-400">Open purchasing <ChevronRight className="inline h-3 w-3" /></Link>}>
-            <div className="mb-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60"><p className="text-xs text-slate-500">Purchase expenditure</p><p className="mt-1 text-xl font-semibold text-slate-900 dark:text-white">{money(purchaseSpend)}</p><p className="mt-1 text-[11px] text-slate-400">All-time recorded purchases: {money(totalPurchasesAllTime)}</p></div>
+            <div className="mb-3 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60"><p className="text-xs text-slate-500">Receipt value</p><p className="mt-1 text-xl font-semibold text-slate-900 dark:text-white">{money(purchaseSpend)}</p><p className="mt-1 text-[11px] text-slate-400">All receipts including consignment: {money(totalPurchasesAllTime)}</p></div>
             {recentPurchases.length ? <div className="divide-y divide-slate-100 dark:divide-slate-800">{recentPurchases.map((purchase) => <div key={purchase.id} className="flex items-center justify-between gap-2 py-2 first:pt-0"><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-200">{purchase.purchaseNumber}</p><p className="truncate text-[11px] text-slate-400">{purchase.supplierName || "Supplier not recorded"} · {formatDate(purchase.createdAt)}</p></div><span className="shrink-0 text-xs font-semibold text-slate-800 dark:text-white">{money(purchase.total)}</span></div>)}</div> : <p className="text-xs text-slate-400">No purchases in this period.</p>}
           </Panel>
 
@@ -405,7 +427,10 @@ export default function Dashboard() {
               <Indicator label="Stock movements recorded" value={inventoryMovements.length.toLocaleString()} icon={Activity} />
               <Indicator label="Recorded sale transactions" value={periodSales.length.toLocaleString()} icon={FileText} />
             </div>
-            <div className="mt-4 rounded-xl border border-dashed border-slate-300 p-3 dark:border-slate-700"><p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Accounting modules not configured</p><p className="mt-1 text-[11px] leading-5 text-slate-500">A general ledger, supplier payables, bank balances and reconciled cash flow are not part of this local data model yet. They will be added as connected finance modules rather than estimated here.</p></div>
+            <Link to="/supplier-invoices" className="mt-4 block rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950">
+              <strong>Supplier balances · {money(payable)}</strong>
+              <p className="mt-1 text-xs">Includes {money(consignmentDue)} due on consignment sales. View bills →</p>
+            </Link>
           </Panel>
         </div>
 

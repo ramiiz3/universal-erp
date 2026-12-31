@@ -1,3 +1,6 @@
+import PurchasePayment from "../components/PurchasePayment"
+import { unsetTerms } from "../lib/purchaseSettlement"
+import { getBusinessDate } from "../lib/dailyRegister"
 import { useMemo, useState } from "react"
 import {
   ClipboardList,
@@ -68,6 +71,7 @@ export default function ProcurementWorkflow() {
   const [activeView, setActiveView] = useState<"REQUISITIONS" | "ORDERS">("REQUISITIONS")
   const [showReceiptForm, setShowReceiptForm] = useState(false)
   const [selectedOrder, setSelectedOrder] = useState<PurchaseOrder | null>(null)
+  const [terms, setTerms] = useState(unsetTerms)
   const [supplierInvoice, setSupplierInvoice] = useState("")
   const [receiptLines, setReceiptLines] = useState<ReceiptLineDraft[]>([])
   const [receiptError, setReceiptError] = useState("")
@@ -139,6 +143,7 @@ export default function ProcurementWorkflow() {
   function openGoodsReceipt(order: PurchaseOrder) {
     setSelectedOrder(order)
     setSupplierInvoice("")
+    setTerms(unsetTerms)
     setReceiptError("")
     setReceiptLines(order.items
       .filter((item) => item.quantity - item.receivedQuantity > 1e-8)
@@ -174,7 +179,10 @@ export default function ProcurementWorkflow() {
         if (!line.batch.trim()) throw new Error(`Batch number is required for ${line.productName}.`)
         if (!line.expiry) throw new Error(`Expiry date is required for ${line.productName}.`)
       }
+      if (!terms.method) throw new Error("Choose a purchase payment type.")
       const purchase = createPurchase({
+        paymentMethod: terms.method,
+        dueDate: terms.dueDate,
         supplierId: selectedOrder.supplierId,
         supplierName: selectedOrder.supplierName,
         supplierInvoice: supplierInvoice.trim(),
@@ -461,6 +469,7 @@ export default function ProcurementWorkflow() {
                 <div className="rounded-xl bg-slate-50 p-3 text-sm"><span className="text-slate-500">Supplier</span><p className="mt-1 font-semibold text-slate-900">{selectedOrder.supplierName}</p></div>
                 <div className="rounded-xl bg-slate-50 p-3 text-sm"><span className="text-slate-500">Receiving warehouse</span><p className="mt-1 font-semibold text-slate-900">{selectedOrder.warehouseName}</p></div>
               </div>
+              <PurchasePayment terms={terms} onChange={setTerms} date={getBusinessDate()} />
               <label className="block max-w-md space-y-1 text-sm font-medium text-slate-700">
                 Supplier invoice number <span className="text-red-600">*</span>
                 <input value={supplierInvoice} onChange={(event) => setSupplierInvoice(event.target.value)} required className="h-10 w-full rounded-lg border px-3 font-normal" placeholder="Enter supplier invoice number" />

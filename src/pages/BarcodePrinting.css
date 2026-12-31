@@ -127,10 +127,11 @@
 @media print{
  @page{margin:0;size:auto}
  html,body{margin:0!important;padding:0!important;background:#fff!important}
- body *{visibility:hidden!important}
+ body:has(> .barcode-print-root) > :not(.barcode-print-root){display:none!important}
+ html:has(.barcode-print-root), body:has(> .barcode-print-root){height:auto!important;min-height:0!important;overflow:visible!important}
  .barcode-print-root,.barcode-print-root *{visibility:visible!important}
  .barcode-print-root{
-  display:block!important;position:absolute!important;left:0!important;top:0!important;
+  display:block!important;position:static!important;
   width:var(--barcode-label-width)!important;margin:0!important;padding:0!important;
   background:#fff!important;color:#000!important;
  }

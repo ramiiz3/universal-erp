@@ -1,3 +1,5 @@
+import { supplierKey } from "../lib/supplierTransfer"
+import { resolveBarcode, productCodes } from "../lib/productBarcode"
 import { toStockMovementDelta, validateStockWriteOff } from "../lib/stockAdjustment"
 import {
   Archive,
@@ -133,6 +135,7 @@ export default function Inventory() {
 
   const {
     products,
+    suppliers,
     inventoryLots,
     warehouses,
     storageLocations,
@@ -203,7 +206,7 @@ export default function Inventory() {
         const matchesProduct =
           product.name.toLowerCase().includes(q) ||
           product.sku.toLowerCase().includes(q) ||
-          product.barcode.toLowerCase().includes(q) ||
+          productCodes(product).some(code => code.includes(q)) ||
           product.category.toLowerCase().includes(q)
 
         const matchesLot = inventoryLots.some((lot) =>
@@ -313,6 +316,9 @@ export default function Inventory() {
   const importProductCount = new Set(
     importPreview.records.map((record) => record.productKey),
   ).size
+  const supplierNames = new Set(importPreview.records.map(r=>supplierKey(r.supplierName)).filter(Boolean))
+  const knownNames = new Set(suppliers.map(s=>supplierKey(s.name)))
+  const newNames = [...supplierNames].filter(name=>!knownNames.has(name))
   const importBatchCount = importPreview.records.filter(
     (record) => record.forceNewLot || record.quantity > 0 || record.batch || record.expiry,
   ).length
@@ -734,11 +740,16 @@ export default function Inventory() {
       return
     }
 
-    const product = products.find(
-      (item) =>
-        item.barcode === barcode,
-    )
-
+    let match
+    try {
+      match = resolveBarcode(products, barcode)
+    } catch (error) {
+      setScannedProductId(null)
+      setScannerValue("")
+      window.alert(error instanceof Error ? error.message : String(error))
+      return
+    }
+    const product = match?.product
     if (!product) {
       // New product flow: keep barcode and prepare new product form
       setScannerValue(barcode)
@@ -759,7 +770,13 @@ export default function Inventory() {
       return
     }
 
-    setScannerValue(product.barcode)
+    if (match?.pack) {
+      setScannedProductId(null)
+      setScannerValue("")
+      window.alert("This is a pack barcode. Use Purchasing to receive packs with their conversion, or scan the base stock unit here.")
+      return
+    }
+    setScannerValue(barcode)
     setScannedProductId(product.id)
 
     setPurchasePrice(String(product.purchasePrice))
@@ -873,13 +890,15 @@ export default function Inventory() {
           purchasePrice: pPrice,
           sellingPrice: sPrice,
           minimumStock: 0,
-          vatRate: Number(vatRate) || 5,
+          vatRate: vatRate.trim() === "" ? 5 : Number(vatRate),
           unit: unit || "Pack",
         },
         batch,
         expiry,
         qty,
         pPrice,
+        receiveWarehouseId,
+        receiveLocationId || null,
       )
 
       window.alert(
@@ -1306,6 +1325,9 @@ export default function Inventory() {
                       <div><span className="text-slate-500">Stock quantity</span><div className="font-semibold">{importPreview.records.reduce((sum, record) => sum + record.quantity, 0)}</div></div>
                       <div><span className="text-slate-500">Invalid / duplicate rows</span><div className="font-semibold">{importPreview.invalidRows.length} / {importPreview.duplicateRows.length}</div></div>
                     </div>
+                    <p className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-900">
+                      {supplierNames.size ? `${supplierNames.size} suppliers · ${newNames.length} new. Existing suppliers are matched by name.` : "Map a Supplier column to create suppliers and link stock during this import."}
+                    </p>
                     {importPreview.records.length > 0 && (
                       <div className="mt-4 max-h-56 overflow-auto rounded-lg border dark:border-slate-700">
                         <table className="w-full min-w-[980px] text-left text-xs">
@@ -1346,7 +1368,7 @@ export default function Inventory() {
               {importResult && (
                 <div role="status" className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
                   <p className="font-semibold">Inventory import completed. A recoverable backup was saved before the update.</p>
-                  <p className="mt-1">Products: {importResult.createdProducts} created, {importResult.updatedProducts} updated. Lots: {importResult.createdLots} created, {importResult.updatedLots} updated. Imported stock quantity: {importResult.totalImportedQuantity}.</p>
+                  <p className="mt-1">Products: {importResult.createdProducts} created, {importResult.updatedProducts} updated. Lots: {importResult.createdLots} created, {importResult.updatedLots} updated. Imported stock quantity: {importResult.totalImportedQuantity}. Suppliers: {importResult.createdSuppliers} created, {importResult.matchedSuppliers} matched.</p>
                 </div>
               )}
 
@@ -1463,11 +1485,7 @@ export default function Inventory() {
                   <input
                     autoFocus
                     value={scannerValue}
-                    onChange={(event) =>
-                      setScannerValue(
-                        event.target.value,
-                      )
-                    }
+                    onChange={(event) => { setScannedProductId(null); setScannerValue(event.target.value) }}
                     onKeyDown={(event) => {
                       if (
                         event.key ===

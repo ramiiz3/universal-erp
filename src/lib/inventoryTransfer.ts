@@ -1,3 +1,6 @@
+import { mergeSuppliers, supplierKey } from "./supplierTransfer"
+import type { Supplier } from "./supplierManagement"
+import { checkBarcodes } from "./productBarcode"
 import type { InventoryLot, Product } from "../context/ERPContext"
 import { parseExpiryDate } from "./expiry"
 
@@ -5,7 +8,12 @@ export const INVENTORY_COLUMNS = [
   { key: "serial", label: "SL (Serial Number — ignored)", aliases: ["sl", "serial", "serial number"] },
   { key: "purchaseDate", label: "Purchase Date", aliases: ["purchase date", "date", "grn date", "receipt date", "transaction date"] },
   { key: "grnNumber", label: "GRN Number", aliases: ["grn", "grn no", "grn number", "goods receipt number", "receipt number", "purchase receipt"] },
-  { key: "supplierName", label: "Supplier", aliases: ["supplier", "supplier name", "vendor", "vendor name"] },
+  { key: "supplierName", label: "Supplier", aliases: ["supplier", "supplier name", "vendor", "vendor name", "supplier company", "supplier company name", "supplier ledger", "supplier / vendor", "distributor", "distributor name"] },
+  { key: "supplierPhone", label: "Supplier Phone", aliases: ["supplier phone", "vendor phone", "supplier mobile", "supplier phone number"] },
+  { key: "supplierEmail", label: "Supplier Email", aliases: ["supplier email", "vendor email"] },
+  { key: "supplierContact", label: "Supplier Contact", aliases: ["supplier contact", "supplier contact person", "vendor contact"] },
+  { key: "supplierTax", label: "Supplier TRN", aliases: ["supplier trn", "supplier tax number", "vendor trn"] },
+  { key: "supplierAddress", label: "Supplier Address", aliases: ["supplier address", "vendor address"] },
   { key: "companyName", label: "Company", aliases: ["company", "company name", "manufacturer company"] },
   { key: "productId", label: "Product ID", aliases: ["product id", "productid", "erp product id"] },
   { key: "lotId", label: "Inventory Lot ID", aliases: ["inventory lot id", "lot id", "lotid"] },
@@ -54,6 +62,7 @@ export type InventoryImportRecord = {
   purchaseDate?: string
   grnNumber?: string
   supplierName?: string
+  supplierDetails?: Partial<Pick<Supplier,"phone"|"email"|"contactPerson"|"taxNumber"|"address">>
   companyName?: string
   mrp?: number
   bonusQuantity?: number
@@ -82,6 +91,9 @@ export type InventoryImportPreview = {
 export type InventoryImportMode = "merge" | "replace"
 
 export type InventoryImportResult = {
+  suppliers: Supplier[]
+  createdSuppliers: number
+  matchedSuppliers: number
   products: Product[]
   inventoryLots: InventoryLot[]
   createdProducts: number
@@ -415,7 +427,11 @@ export function previewInventoryImport(
         bonusQuantity,
         ...(purchaseDate ? { purchaseDate } : {}),
         ...(grnNumber ? { grnNumber } : {}),
-        ...(supplierName ? { supplierName } : {}),
+        ...(supplierName ? { supplierName, supplierDetails: {
+          phone: normalizedText(mappedValue(row,"supplierPhone")), email: normalizedText(mappedValue(row,"supplierEmail")),
+          contactPerson: normalizedText(mappedValue(row,"supplierContact")), taxNumber: normalizedText(mappedValue(row,"supplierTax")),
+          address: normalizedText(mappedValue(row,"supplierAddress")),
+        } } : {}),
         ...(mrp === undefined ? {} : { mrp }),
         ...(lotPurchasePrice === undefined ? {} : { lotPurchasePrice }),
         ...(lotSellingPrice === undefined ? {} : { lotSellingPrice }),
@@ -463,7 +479,13 @@ export function applyInventoryImport(
   records: InventoryImportRecord[],
   mode: InventoryImportMode,
   defaultWarehouseId?: string,
+  existingSuppliers: Supplier[] = [],
 ): InventoryImportResult {
+  const directory = mergeSuppliers(existingSuppliers, records.flatMap(r=>r.supplierName
+    ? [{name:r.supplierName, rowNumber:r.rowNumber, ...r.supplierDetails}] : []))
+  if (mode === "replace" && existingLots.some(lot => lot.consignmentLotId && lot.quantity > 0)) {
+    throw new Error("Replace would clear consigned stock. Use Merge for separately owned stock.")
+  }
   const products = existingProducts.map((product) => ({ ...product }))
   const lots = existingLots.map((lot) => ({
     ...lot,
@@ -559,6 +581,10 @@ export function applyInventoryImport(
       importedProducts.set(record.productKey, product)
     }
 
+    if (record.sourceLotId && lots.some(lot => lot.id === record.sourceLotId && lot.consignmentLotId)) {
+      throw new Error("Consigned lots must be received through Purchasing.")
+    }
+    const supplier = directory.byName.get(supplierKey(record.supplierName))
     const matchingById = record.sourceLotId
       ? lots.find(
           (lot) =>
@@ -569,9 +595,15 @@ export function applyInventoryImport(
         )
       : undefined
 
+    if (matchingById && supplier && (matchingById.supplierId ? matchingById.supplierId !== supplier.id :
+        matchingById.supplierName && supplierKey(matchingById.supplierName) !== supplierKey(supplier.name))) {
+      throw new Error("Row " + record.rowNumber + " identifies a lot from another supplier.")
+    }
     const matchingLot = matchingById ?? (record.forceNewLot ? undefined : lots.find(
       (lot) =>
-        lot.productId === product?.id &&
+        !lot.consignmentLotId && lot.productId === product?.id &&
+        (supplier ? (lot.supplierId ? lot.supplierId === supplier.id : supplierKey(lot.supplierName) === supplierKey(supplier.name))
+          : !lot.supplierId && !lot.supplierName) &&
         lot.batch.trim().toLowerCase() === record.batch.trim().toLowerCase() &&
         lot.expiry.trim().toLowerCase() === record.expiry.trim().toLowerCase() &&
         ((record.lotPurchasePrice ?? record.product.purchasePrice) === undefined ||
@@ -595,7 +627,7 @@ export function applyInventoryImport(
       if (record.lotTotalSellingValue !== undefined) matchingLot.totalSellingValue = record.lotTotalSellingValue
       if (record.purchaseDate) matchingLot.purchaseDate = record.purchaseDate
       if (record.grnNumber) matchingLot.grnNumber = record.grnNumber
-      if (record.supplierName) matchingLot.supplierName = record.supplierName
+      if (supplier) { matchingLot.supplierName = supplier.name; matchingLot.supplierId = supplier.id }
       if (record.mrp !== undefined) matchingLot.mrp = record.mrp
       if (record.bonusQuantity !== undefined) matchingLot.bonusQuantity = record.bonusQuantity
       if (record.purchaseQuantity !== undefined) matchingLot.purchaseQuantity = record.purchaseQuantity
@@ -619,7 +651,7 @@ export function applyInventoryImport(
         ...(record.lotTotalSellingValue === undefined ? {} : { totalSellingValue: record.lotTotalSellingValue }),
         ...(record.purchaseDate ? { purchaseDate: record.purchaseDate } : {}),
         ...(record.grnNumber ? { grnNumber: record.grnNumber } : {}),
-        ...(record.supplierName ? { supplierName: record.supplierName } : {}),
+        ...(supplier ? { supplierName: supplier.name, supplierId: supplier.id } : {}),
         ...(record.mrp === undefined ? {} : { mrp: record.mrp }),
         ...(record.bonusQuantity === undefined ? {} : { bonusQuantity: record.bonusQuantity }),
         ...(record.purchaseQuantity === undefined ? {} : { purchaseQuantity: record.purchaseQuantity }),
@@ -630,7 +662,9 @@ export function applyInventoryImport(
     totalImportedQuantity += record.quantity
   }
 
+  checkBarcodes(products)
   return {
+    suppliers: directory.suppliers, createdSuppliers: directory.created, matchedSuppliers: directory.matched,
     products,
     inventoryLots: lots,
     createdProducts,

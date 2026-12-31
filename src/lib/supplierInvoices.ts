@@ -4,6 +4,7 @@ export type SupplierInvoiceStatus = "UNPAID" | "PARTIALLY_PAID" | "PAID"
 
 export type SupplierInvoicePayment = {
   id: string
+  businessDate?: string
   paymentDate: string
   amount: number
   method: SupplierInvoicePaymentMethod
@@ -14,6 +15,8 @@ export type SupplierInvoicePayment = {
 
 export type SupplierInvoice = {
   id: string
+  purchaseMethod?: import("./purchaseSettlement").PurchaseMethod
+  supplierCredit?: number
   billNumber: string
   invoiceNumber: string
   supplierId: string

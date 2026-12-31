@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom"
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { CSSProperties } from "react"
 import {
@@ -61,7 +62,9 @@ function BarcodeGraphic({ value, height = 42 }: { value: string; height?: number
         background: "#ffffff",
         width: 1.6,
         height,
-        margin: 2,
+        margin: 0,
+        marginLeft: 16,
+        marginRight: 16,
         displayValue: false,
       })
     } catch {
@@ -117,7 +120,7 @@ function PrintLabel({
 }
 
 export default function BarcodePrinting() {
-  const { products, updateProduct } = useERP()
+  const { products, saveMissingBarcodes } = useERP()
   const settings = useMemo(() => getERPSettings(), [])
   const [query, setQuery] = useState("")
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -136,7 +139,7 @@ export default function BarcodePrinting() {
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase()
     return products
-      .filter((product) => product.productType !== "SERVICE")
+      .filter((product) => product.productType !== "SERVICE" && product.status !== "INACTIVE" && product.status !== "DISCONTINUED")
       .filter((product) => !q || [
         product.name,
         product.sku,
@@ -156,6 +159,7 @@ export default function BarcodePrinting() {
   const missingBarcodeCount = selectedProducts.filter((product) => !product.barcode.trim()).length
 
   function toggleProduct(id: string) {
+    clearQueue()
     setSelectedIds((current) => current.includes(id)
       ? current.filter((value) => value !== id)
       : [...current, id])
@@ -163,6 +167,7 @@ export default function BarcodePrinting() {
   }
 
   function selectVisible() {
+    clearQueue()
     const visibleIds = filteredProducts.map((product) => product.id)
     const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id))
     setSelectedIds((current) => allSelected
@@ -171,6 +176,7 @@ export default function BarcodePrinting() {
   }
 
   function setCopies(id: string, value: number) {
+    clearQueue()
     const safe = Math.max(1, Math.min(500, Math.floor(Number.isFinite(value) ? value : 1)))
     setCopiesById((current) => ({ ...current, [id]: safe }))
   }
@@ -189,12 +195,14 @@ export default function BarcodePrinting() {
       return
     }
 
+    setQueue([])
     setPreparing(true)
     setError("")
     setNotice("")
     const availableCodes = new Set(products.flatMap(allProductCodes).map((code) => code.toLowerCase()))
     const nextQueue: LabelQueueItem[] = []
     const failures: string[] = []
+    const generatedCodes: Record<string,string> = Object.create(null)
 
     try {
       for (const id of selectedIds) {
@@ -226,8 +234,7 @@ export default function BarcodePrinting() {
             }
             if (!generated) throw new Error("Could not generate a unique code. Try again.")
             barcode = generated
-            const updatedProduct = { ...product, barcode }
-            updateProduct(product.id, updatedProduct)
+            generatedCodes[product.id] = barcode
             availableCodes.add(barcode.toLowerCase())
           } catch (generationError) {
             failures.push(product.name + ": " + (generationError instanceof Error ? generationError.message : String(generationError)))
@@ -235,6 +242,10 @@ export default function BarcodePrinting() {
           }
         }
 
+        if (!/^[ -~]+$/.test(barcode)) {
+          failures.push(product.name + ": use printable Code 128 characters.")
+          continue
+        }
         nextQueue.push({
           product: barcode === product.barcode ? product : { ...product, barcode },
           barcode,
@@ -242,6 +253,7 @@ export default function BarcodePrinting() {
         })
       }
 
+      if (Object.keys(generatedCodes).length) saveMissingBarcodes(generatedCodes)
       setQueue(nextQueue)
       if (failures.length) {
         setError("Some products were not added:\n" + failures.join("\n"))
@@ -249,6 +261,8 @@ export default function BarcodePrinting() {
         setNotice(nextQueue.length + " product(s) ready. Any missing barcodes have been generated and saved to their product records.")
       }
       if (!nextQueue.length && !failures.length) setError("No selected products were available to prepare.")
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
     } finally {
       setPreparing(false)
     }
@@ -416,6 +430,7 @@ export default function BarcodePrinting() {
                     <div>{showSku && <span>{queue[0].product.sku}</span>}{showPrice && <b>AED {Number(queue[0].product.sellingPrice || 0).toFixed(2)}</b>}</div>
                   </div>
                 </div>
+                {queue.some(item => item.barcode.length > 20 || labelWidth < 32) && <p className="text-xs text-amber-700">Test one label before printing the batch. Use a wider roll if your scanner cannot read small bars.</p>}
                 <button type="button" onClick={() => window.print()} className="barcode-print-button">
                   <Printer size={17} /> Print {totalCopies} labels
                 </button>
@@ -431,7 +446,8 @@ export default function BarcodePrinting() {
         </aside>
       </div>
 
-      <div
+      {!!queue.length && <style>{`@media print { @page { size: ${labelWidth}mm ${labelHeight}mm; margin: 0 } }`}</style>}
+      {createPortal(<div
         className="barcode-print-root"
         aria-hidden="true"
         style={{ "--barcode-label-width": labelWidth + "mm", "--barcode-label-height": labelHeight + "mm" } as CSSProperties}
@@ -449,7 +465,7 @@ export default function BarcodePrinting() {
             contactNumber={settings.phone.trim()}
           />
         ))}
-      </div>
+      </div>, document.body)}
     </section>
   )
 }

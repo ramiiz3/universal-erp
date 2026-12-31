@@ -1,3 +1,4 @@
+import SupplierTransfer from "../components/SupplierTransfer"
 import { useMemo, useState } from "react"
 import {
   Building2,
@@ -322,6 +323,8 @@ export default function Suppliers() {
             Add Supplier
           </button>
         </div>
+
+        <SupplierTransfer />
 
         <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

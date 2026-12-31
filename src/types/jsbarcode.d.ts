@@ -6,6 +6,8 @@ declare module "jsbarcode" {
     width?: number
     height?: number
     margin?: number
+    marginLeft?: number
+    marginRight?: number
     displayValue?: boolean
     font?: string
     fontSize?: number

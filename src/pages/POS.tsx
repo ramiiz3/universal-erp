@@ -1,3 +1,4 @@
+import { resolveBarcode, productCodes } from "../lib/productBarcode"
 import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import {
@@ -18,7 +19,6 @@ import { BrowserMultiFormatReader } from "@zxing/browser"
 import { useERP, type CardPaymentOption, type PaymentMethod, type Product } from "../context/ERPContext"
 import { reservePendingThermalPrintWindow, closePendingThermalPrintWindow } from "../lib/pendingThermalPrintWindow"
 import { getERPSettings } from "../lib/erpSettings"
-import { findProductByBarcode, normalizeProductBarcode } from "../lib/productBarcode"
 import {
   allocateSaleLots,
   calculateLotSaleTotals,
@@ -192,7 +192,7 @@ export default function POS() {
           readerRef.current = new BrowserMultiFormatReader()
         }
 
-        controlsRef.current = await readerRef.current.decodeFromVideoDevice(
+        const controls = await readerRef.current.decodeFromVideoDevice(
           undefined,
           videoRef.current!,
           (result) => {
@@ -201,12 +201,17 @@ export default function POS() {
             const code = result.getText().trim()
 
             if (code) {
+              cancelled = true
               handleBarcode(code)
               setCameraOpen(false)
             }
           },
         )
+        if (cancelled) controls.stop()
+        else controlsRef.current = controls
       } catch {
+        if (cancelled) return
+        setCameraOpen(false)
         setError("Could not access the camera. Please allow camera permission.")
       }
     }
@@ -233,7 +238,7 @@ export default function POS() {
 
       return (
         product.name.toLowerCase().includes(query) ||
-        product.barcode.toLowerCase().includes(query) ||
+        productCodes(product).some(code => code.includes(query)) ||
         product.sku.toLowerCase().includes(query) ||
         product.category.toLowerCase().includes(query) ||
         (product.genericName ?? "").toLowerCase().includes(query) ||
@@ -288,9 +293,14 @@ export default function POS() {
     if (!cleanCode) return
 
     setError("")
-    const normalizedCode = normalizeProductBarcode(cleanCode)
-    const product = findProductByBarcode(products, normalizedCode)
-
+    let match
+    try {
+      match = resolveBarcode(products, cleanCode)
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error))
+      return
+    }
+    const product = match?.product
     if (!product) {
       setError(`No product found for barcode ${cleanCode}`)
       return
@@ -300,9 +310,7 @@ export default function POS() {
       return
     }
 
-    const matchedPackage = product.packagings?.find((packaging) =>
-      normalizeProductBarcode(packaging.barcode) === normalizedCode,
-    )
+    const matchedPackage = match?.pack
 
     // A pack barcode adds that exact selling unit. A product barcode adds
     // the stock unit; the cashier can change the UOM in the invoice row.

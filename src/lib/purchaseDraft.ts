@@ -1,3 +1,5 @@
+import { getBusinessDate } from "./dailyRegister"
+import { purchaseMethods, type PurchaseTerms } from "./purchaseSettlement"
 export const PURCHASE_DRAFT_STORAGE_KEY = "universal-erp-active-purchase-draft"
 export const PURCHASE_DRAFT_EVENT = "universal-erp-purchase-draft-updated"
 
@@ -21,6 +23,7 @@ export type PurchaseDraftLine = {
 }
 
 export type PurchaseDraft = {
+  terms?: PurchaseTerms
   supplierId: string
   supplierInvoice: string
   purchaseDate: string
@@ -56,9 +59,10 @@ export function loadPurchaseDraft(): PurchaseDraft | null {
       typeof value.minimized !== "boolean"
     ) return null
     return {
+      terms: value.terms?.method && purchaseMethods.includes(value.terms.method) ? value.terms : undefined,
       supplierId: value.supplierId,
       supplierInvoice: typeof value.supplierInvoice === "string" ? value.supplierInvoice : "",
-      purchaseDate: typeof value.purchaseDate === "string" ? value.purchaseDate : new Date().toISOString().slice(0, 10),
+      purchaseDate: typeof value.purchaseDate === "string" ? value.purchaseDate : getBusinessDate(),
       grnNumber: typeof value.grnNumber === "string" ? value.grnNumber : "",
       bonusQuantity: typeof value.bonusQuantity === "string" ? value.bonusQuantity : "0",
       mrp: typeof value.mrp === "string" ? value.mrp : "",
@@ -103,6 +107,7 @@ export function setPurchaseDraftMinimized(minimized: boolean) {
   const draft = loadPurchaseDraft()
   if (!draft) return
   savePurchaseDraft({
+    terms: draft.terms,
     supplierId: draft.supplierId,
     supplierInvoice: draft.supplierInvoice,
     purchaseDate: draft.purchaseDate,

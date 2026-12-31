@@ -39,9 +39,8 @@ export default function BarcodePreview({ value, className = "" }: BarcodePreview
 
   return (
     <div className={`rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 ${className}`}>
-      {error ? <p role="alert" className="text-xs text-red-600">{error}</p> : (
-        <svg ref={svgRef} role="img" aria-label={`Barcode ${value}`} className="mx-auto h-auto max-w-full" />
-      )}
+      {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
+      <svg ref={svgRef} role="img" aria-label={`Barcode ${value}`} className={error ? "hidden" : "mx-auto h-auto max-w-full"} />
       <p className="mt-1 break-all text-center text-[10px] text-slate-500">Internal Code 128 barcode</p>
     </div>
   )

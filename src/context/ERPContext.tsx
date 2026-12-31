@@ -1,3 +1,6 @@
+import { linkSupplierLots, mergeSuppliers, type SupplierRow } from "../lib/supplierTransfer"
+import { assignBarcodes, checkBarcodes } from "../lib/productBarcode"
+import { billForReceipt, reconcilePurchaseBills, type PurchaseMethod } from "../lib/purchaseSettlement"
 import {
   createContext,
   useContext,
@@ -154,6 +157,7 @@ export type Product = {
 }
 
 export type InventoryLot = {
+  consignmentLotId?: string
   id: string
   productId: string
   batch: string
@@ -348,6 +352,8 @@ export type PurchaseItem = {
 }
 
 export type Purchase = {
+  paymentMethod?: PurchaseMethod
+  dueDate?: string
   id: string
   purchaseNumber: string
   grnNumber?: string
@@ -391,6 +397,8 @@ type CompleteSaleInput = {
 }
 
 type CreatePurchaseInput = {
+  paymentMethod: PurchaseMethod
+  dueDate?: string
   supplierName: string
   supplierId?: string
   supplierInvoice: string
@@ -442,6 +450,7 @@ type ERPContextValue = {
   createPaymentReconciliation: (input: CreatePaymentReconciliationInput) => PaymentReconciliation
   purchases: Purchase[]
   suppliers: Supplier[]
+  importSuppliers: (rows: SupplierRow[]) => {created: number; updated: number; matched: number}
   createSupplier: (input: SupplierInput) => Supplier
   updateSupplier: (id: string, input: SupplierInput) => void
   deleteSupplier: (id: string) => void
@@ -467,6 +476,8 @@ type ERPContextValue = {
     expiry: string,
     quantity: number,
     purchasePrice: number,
+    warehouseId?: string,
+    locationId?: string | null,
   ) => { product: Product; lot: InventoryLot }
 
   adjustStock: (
@@ -483,6 +494,7 @@ type ERPContextValue = {
     move: Omit<InventoryMovement, "id" | "createdAt">,
   ) => InventoryMovement
 
+  saveMissingBarcodes: (codes: Record<string,string>) => void
   updateProduct: (
     id: string,
     product: Omit<Product, "id">,
@@ -548,8 +560,10 @@ type ERPContextValue = {
   cancelStockCount: (id: string) => void
   dailyRegisters: DailyRegisterSession[]
   dailyCashMovements: DailyRegisterCashMovement[]
+  saveOpeningCash: (date: string, amount: number) => void
   addDailyCashMovement: (input: {
     businessDate?: string
+    method?: PaymentMethod
     kind: DailyCashMovementKind
     category: string
     amount: number
@@ -732,7 +746,7 @@ function migrateWarehouseData(data: StoredData): StoredData {
 
   const validIds = new Set(warehouses.map((item) => item.id))
 
-  return {
+  const migrated = {
     ...data,
     chartOfAccounts: Array.isArray(raw.chartOfAccounts) ? raw.chartOfAccounts : DEFAULT_CHART_OF_ACCOUNTS.map((account) => ({ ...account })),
     journalEntries: Array.isArray(raw.journalEntries) ? raw.journalEntries : [],
@@ -765,6 +779,7 @@ function migrateWarehouseData(data: StoredData): StoredData {
           : activeMain?.id,
     })),
   }
+  return { ...migrated, supplierInvoices: reconcilePurchaseBills(migrated) }
 }
 
 function loadStoredData() {
@@ -1463,9 +1478,11 @@ export function ERPProvider({
       records,
       mode,
       defaultWarehouse?.id,
+      store.suppliers,
     )
     const nextStore: StoredData = {
       ...store,
+      suppliers: result.suppliers,
       products: result.products,
       inventoryLots: result.inventoryLots,
     }
@@ -1501,6 +1518,7 @@ export function ERPProvider({
       }
     }
 
+    if (localStorage.getItem(ERP_STORAGE_KEY) !== storedRaw) throw new Error("Inventory changed during import. Review the latest data and retry.")
     try {
       localStorage.setItem(backupKey, currentRaw)
       localStorage.setItem(ERP_STORAGE_KEY, nextRaw)
@@ -2000,8 +2018,10 @@ export function ERPProvider({
         throw new Error(`Product ${line.productName} was not found.`)
       }
 
+      const source = updatedLots.find(lot => lot.id === line.sourceLotId)
       const existingLot = updatedLots.find(
         (lot) =>
+          lot.consignmentLotId === source?.consignmentLotId &&
           lot.productId === line.productId &&
           lot.batch === line.batch &&
           lot.expiry === line.expiry &&
@@ -2020,6 +2040,9 @@ export function ERPProvider({
         destinationLot = {
           id: `LOT-TRF-${Date.now()}-${index}`,
           productId: line.productId,
+          consignmentLotId: source?.consignmentLotId,
+          supplierId: source?.supplierId,
+          supplierName: source?.supplierName,
           batch: line.batch,
           expiry: line.expiry,
           quantity: request.quantity,
@@ -2329,6 +2352,7 @@ export function ERPProvider({
   function addProduct(
     product: Omit<Product, "id">,
   ) {
+    checkBarcodes([...store.products, product])
     const newProduct: Product = {
       id: `PROD-${Date.now()}`,
       ...product,
@@ -2349,6 +2373,8 @@ export function ERPProvider({
     expiry: string,
     quantity: number,
     purchasePrice: number,
+    warehouseId?: string,
+    locationId?: string | null,
   ) {
     if (
       !Number.isInteger(quantity) ||
@@ -2366,16 +2392,9 @@ export function ERPProvider({
       throw new Error("Barcode is required.")
     }
 
-    // Prevent duplicate barcode
-    const barcodeExists = store.products.some(
-      (p) => p.barcode === normalizedBarcode,
-    )
-
-    if (barcodeExists) {
-      throw new Error(
-        `A product with barcode ${normalizedBarcode} already exists.`,
-      )
-    }
+    checkBarcodes([...store.products, product])
+    const warehouse = resolveActiveWarehouse(warehouseId)
+    const location = resolveActiveLocation(locationId, warehouse.id)
 
     // Ensure SKU uniqueness; if duplicate, append numeric suffix
     let sku = product.sku.trim()
@@ -2420,6 +2439,8 @@ export function ERPProvider({
     const newLot: InventoryLot = {
       id: `LOT-${Date.now()}`,
       productId: newProduct.id,
+      warehouseId: warehouse.id,
+      locationId: location?.id ?? null,
       batch: normalizedBatch,
       expiry,
       quantity,
@@ -2598,10 +2619,20 @@ export function ERPProvider({
     })
   }
 
+  function saveMissingBarcodes(codes: Record<string,string>) {
+    persistStore({ ...store, products: assignBarcodes(store.products, codes) })
+  }
+
   function updateProduct(
     id: string,
     product: Omit<Product, "id">,
   ) {
+    const prior = store.products.find(item => item.id === id)
+    if (!prior) throw new Error("Product no longer exists.")
+    checkBarcodes([...store.products.filter(p => p.id !== id), {
+      ...product, alternateBarcodes: product.alternateBarcodes ?? prior.alternateBarcodes,
+      packagings: product.packagings ?? prior.packagings,
+    }])
     persistStore({
       ...store,
       products: store.products.map(
@@ -2800,7 +2831,7 @@ export function ERPProvider({
     const existing = lots.find(
       (lot) =>
         lot.productId === productId &&
-        lot.batch.trim().toUpperCase() === normalizedBatch &&
+        !lot.consignmentLotId && lot.batch.trim().toUpperCase() === normalizedBatch &&
         lot.expiry === expiry &&
         lot.warehouseId === warehouse.id &&
         (lot.locationId ?? null) === (location?.id ?? null),
@@ -2860,6 +2891,17 @@ export function ERPProvider({
     return savedLot
   }
 
+  function importSuppliers(rows: SupplierRow[]) {
+    const result = mergeSuppliers(store.suppliers, rows)
+    const inventoryLots = linkSupplierLots(store.inventoryLots, result.byName)
+    if (result.created || result.updated || inventoryLots.some((lot, i) => lot !== store.inventoryLots[i])) {
+      const previous = localStorage.getItem(ERP_STORAGE_KEY) ?? JSON.stringify(store)
+      localStorage.setItem(ERP_STORAGE_KEY + "-before-suppliers-" + (companyId ?? "local"), previous)
+      persistStore({ ...store, suppliers: result.suppliers, inventoryLots })
+    }
+    return {created:result.created, updated:result.updated, matched:result.matched}
+  }
+
   function createSupplier(input: SupplierInput): Supplier {
     const normalized = validateSupplierInput(input, store.suppliers ?? [])
     const baseId = `SUP-${Date.now()}`
@@ -2899,6 +2941,9 @@ export function ERPProvider({
         (!purchase.supplierId &&
           purchase.supplierName.trim().toLowerCase() === normalizedName),
     )
+    if (store.inventoryLots.some(lot => lot.supplierId === id)) {
+      throw new Error("This supplier has linked inventory. Mark it Inactive instead.")
+    }
     if (hasPurchaseHistory) {
       throw new Error("This supplier has purchase history and cannot be deleted. Mark it Inactive instead.")
     }
@@ -2935,8 +2980,28 @@ export function ERPProvider({
     })
   }
 
+  function checkDay(date: string) {
+    const value = new Date(date + "T12:00:00Z")
+    if (!Number.isFinite(value.getTime()) || value.toISOString().slice(0, 10) !== date || date > getBusinessDate()) {
+      throw new Error("Select today or a valid past date.")
+    }
+  }
+
+  function saveOpeningCash(date: string, amount: number) {
+    checkDay(date)
+    const prior = store.dailyRegisters.find(item => item.businessDate === date)
+    if (prior?.status === "CLOSED") throw new Error("Update the closing count to correct a reconciled day.")
+    const record: DailyRegisterSession = {
+      id: prior?.id ?? "RECONCILIATION-" + date, businessDate: date, status: "OPEN",
+      openingCash: validateDailyRegisterMoney(amount, "Opening cash"),
+      openedAt: prior?.openedAt ?? new Date().toISOString(), openedBy: prior?.openedBy ?? user?.id ?? "",
+    }
+    persistStore({ ...store, dailyRegisters: [record, ...store.dailyRegisters.filter(r => r.businessDate !== date)] })
+  }
+
   function addDailyCashMovement(input: {
     businessDate?: string
+    method?: PaymentMethod
     kind: DailyCashMovementKind
     category: string
     amount: number
@@ -2956,7 +3021,9 @@ export function ERPProvider({
     if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
       throw new Error("Choose a valid business date for this cash movement.")
     }
+    checkDay(businessDate)
     const movement: DailyRegisterCashMovement = {
+      method: input.method ?? "Cash",
       id: `CASH-MOVE-${now.getTime()}`,
       businessDate,
       kind: input.kind,
@@ -2982,6 +3049,7 @@ export function ERPProvider({
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.businessDate)) {
       throw new Error("Choose a valid business date to reconcile.")
     }
+    checkDay(input.businessDate)
     const openingCash = validateDailyRegisterMoney(input.openingCash, "Opening cash")
     const countedCash = validateDailyRegisterMoney(input.countedCash, "Counted closing cash")
     const summary = getDailyRegisterSummary(input.businessDate, openingCash)
@@ -3515,7 +3583,8 @@ export function ERPProvider({
     if (!resolvedSupplierName) {
       throw new Error("Supplier name is required.")
     }
-    const receiptDate = (input.purchaseDate ?? "").trim() || new Date().toISOString().slice(0, 10)
+    const receiptDate = (input.purchaseDate ?? "").trim() || getBusinessDate()
+    if (receiptDate > getBusinessDate()) throw new Error("Purchase date cannot be in the future.")
     if (!/^\d{4}-\d{2}-\d{2}$/.test(receiptDate)) {
       throw new Error("Enter a valid purchase date for this goods receipt.")
     }
@@ -3587,6 +3656,7 @@ export function ERPProvider({
           )
         }
 
+        if (product.status === "INACTIVE" || product.status === "DISCONTINUED") throw new Error("Choose an active product.")
         const selectedPackage = item.packageId
           ? product.packagings?.find(
               (packaging) => packaging.id === item.packageId,
@@ -3679,6 +3749,7 @@ export function ERPProvider({
           actualPurchasePrice: item.purchasePrice,
           purchaseUnit: item.purchaseUnit,
         }
+        if (input.paymentMethod === "Consignment") receiptLot.consignmentLotId = receiptLot.id
         updatedLots.push(receiptLot)
 
         purchaseItems.push({
@@ -3726,6 +3797,8 @@ export function ERPProvider({
           store.purchases,
         ),
       grnNumber: input.grnNumber?.trim() || undefined,
+      paymentMethod: input.paymentMethod,
+      dueDate: input.paymentMethod === "Credit" ? input.dueDate || receiptDate : undefined,
       supplierName: resolvedSupplierName,
       supplierId: selectedSupplier?.id,
       supplierInvoice: input.supplierInvoice.trim(),
@@ -3790,8 +3863,10 @@ export function ERPProvider({
         }
       })
 
+    const bill = billForReceipt(purchase, store.supplierInvoices)
     const nextStore: StoredData = {
       ...store,
+      supplierInvoices: bill ? [bill, ...store.supplierInvoices] : store.supplierInvoices,
       inventoryLots: updatedLots,
       inventoryMovements: [
         ...purchaseMovements,
@@ -4263,6 +4338,7 @@ export function ERPProvider({
           store.purchases,
 
         suppliers: store.suppliers ?? [],
+        importSuppliers,
         createSupplier,
         updateSupplier,
         deleteSupplier,
@@ -4286,6 +4362,7 @@ export function ERPProvider({
         stockCounts: store.stockCounts ?? [],
         dailyRegisters: store.dailyRegisters ?? [],
         dailyCashMovements: store.dailyCashMovements ?? [],
+        saveOpeningCash,
         addDailyCashMovement,
         saveDailyCashReconciliation,
         getDailyRegisterSummary,
@@ -4305,6 +4382,7 @@ export function ERPProvider({
         addProductAndReceive,
         adjustStock,
         recordMovement,
+        saveMissingBarcodes,
         updateProduct,
         archiveProducts,
         deleteProduct,
