@@ -77,6 +77,7 @@ import { DEFAULT_CHART_OF_ACCOUNTS, buildChartOfAccount, validateChartOfAccountI
 import { buildJournalEntry, postJournalEntry as postJournalEntryRecord, type JournalEntry, type JournalEntryInput } from "../lib/journalEntries"
 import {
   calculateDailyRegisterSummary,
+  buildDailyRegisterActivity,
   buildDailyRegisterSession,
   closeDailyRegisterSession,
   getBusinessDate,
@@ -84,6 +85,7 @@ import {
   isValidBusinessDate,
   validateDailyRegisterMoney,
   type DailyCashMovementKind,
+  type DailyRegisterActivity,
   type DailyRegisterCashMovement,
   type DailyRegisterSession,
   type DailyRegisterSummary,
@@ -580,6 +582,7 @@ type ERPContextValue = {
     notes?: string
   }) => DailyRegisterSession
   getDailyRegisterSummary: (businessDate: string, openingCash?: number) => DailyRegisterSummary
+  getDailyRegisterActivity: (businessDate: string) => DailyRegisterActivity[]
 }
 
 const initialProducts: Product[] = []
@@ -3037,6 +3040,18 @@ export function ERPProvider({
       customerPayments: store.customerPayments ?? [],
       returns: store.salesReturns ?? [],
       purchases: store.purchases ?? [],
+      supplierInvoices: store.supplierInvoices ?? [],
+      cashMovements: store.dailyCashMovements ?? [],
+    })
+  }
+
+  function getDailyRegisterActivity(businessDate: string): DailyRegisterActivity[] {
+    return buildDailyRegisterActivity({
+      businessDate,
+      sales: store.sales ?? [],
+      purchases: store.purchases ?? [],
+      customerPayments: store.customerPayments ?? [],
+      returns: store.salesReturns ?? [],
       supplierInvoices: store.supplierInvoices ?? [],
       cashMovements: store.dailyCashMovements ?? [],
     })
