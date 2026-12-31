@@ -260,3 +260,17 @@ export function allocateSaleLots(
 
   return { updatedLots, lines, unallocated }
 }
+
+
+/** Count complete, non-expired selling units in one warehouse without mixing lots. */
+export function getSaleablePackageCount(
+  inventoryLots: InventoryLot[],
+  productId: string,
+  warehouseId: string,
+  conversionFactor = 1,
+  asOfDate: Date = new Date(),
+): number {
+  if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) return 0
+  return getSaleableInventoryLots(inventoryLots, productId, warehouseId, asOfDate)
+    .reduce((sum, lot) => sum + Math.floor((lot.quantity + 1e-9) / conversionFactor), 0)
+}
