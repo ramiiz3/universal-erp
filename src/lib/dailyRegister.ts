@@ -9,12 +9,20 @@ export type DailyRegisterAmounts = {
   total: number
 }
 
+export type DailyPurchaseAmounts = DailyRegisterAmounts & {
+  consignment: number
+  unspecified: number
+}
+
 export type DailyRegisterSummary = {
   salesCount: number
   sales: DailyRegisterAmounts
+  purchases: DailyPurchaseAmounts
   customerCollections: DailyRegisterAmounts
   refunds: DailyRegisterAmounts
   supplierPayments: DailyRegisterAmounts
+  otherIncome: DailyRegisterAmounts
+  otherExpenses: DailyRegisterAmounts
   openingCash: number
   otherCashIn: number
   otherCashOut: number
@@ -45,10 +53,12 @@ export type DailyRegisterCashMovement = {
   amount: number
   note: string
   createdAt: string
+  paymentMethod?: string
 }
 
 type DatedAmount = { amount: number; createdAt?: string; paymentDate?: string; method: string }
 type RegisterSale = { createdAt: string; total: number; paymentMethod: string }
+type RegisterPurchase = { createdAt: string; total: number; settlementType?: string; paymentMethod?: string }
 type RegisterReturn = { createdAt: string; refundTotal: number; refundMethod: string }
 type RegisterSupplierInvoice = { payments?: DatedAmount[] }
 
@@ -87,6 +97,10 @@ function emptyAmounts(): DailyRegisterAmounts {
   return { cash: 0, card: 0, bankTransfer: 0, credit: 0, total: 0 }
 }
 
+function emptyPurchaseAmounts(): DailyPurchaseAmounts {
+  return { ...emptyAmounts(), consignment: 0, unspecified: 0 }
+}
+
 function paymentBucket(method: string): keyof Omit<DailyRegisterAmounts, "total"> | null {
   switch (method.trim().toLowerCase()) {
     case "cash": return "cash"
@@ -117,21 +131,41 @@ export function calculateDailyRegisterSummary(input: {
   businessDate: string
   openingCash: number
   sales: readonly RegisterSale[]
+  purchases?: readonly RegisterPurchase[]
   customerPayments: readonly DatedAmount[]
   returns: readonly RegisterReturn[]
   supplierInvoices: readonly RegisterSupplierInvoice[]
   cashMovements?: readonly DailyRegisterCashMovement[]
 }): DailyRegisterSummary {
   const sales = emptyAmounts()
+  const purchases = emptyPurchaseAmounts()
   const customerCollections = emptyAmounts()
   const refunds = emptyAmounts()
   const supplierPayments = emptyAmounts()
+  const otherIncome = emptyAmounts()
+  const otherExpenses = emptyAmounts()
   let salesCount = 0
 
   for (const sale of input.sales) {
     if (!occurredOn(sale.createdAt, input.businessDate)) continue
     salesCount += 1
     addAmount(sales, sale.paymentMethod, sale.total)
+  }
+
+  for (const purchase of input.purchases ?? []) {
+    if (!occurredOn(purchase.createdAt, input.businessDate)) continue
+    const settlementType = purchase.settlementType ?? purchase.paymentMethod
+    if (!settlementType) {
+      purchases.unspecified = roundMoney(purchases.unspecified + Math.max(0, purchase.total))
+      purchases.total = roundMoney(purchases.total + Math.max(0, purchase.total))
+      continue
+    }
+    if (settlementType.trim().toLowerCase() === "consignment") {
+      purchases.consignment = roundMoney(purchases.consignment + Math.max(0, purchase.total))
+      purchases.total = roundMoney(purchases.total + Math.max(0, purchase.total))
+      continue
+    }
+    addAmount(purchases, settlementType, purchase.total)
   }
 
   for (const payment of input.customerPayments) {
@@ -154,12 +188,13 @@ export function calculateDailyRegisterSummary(input: {
   const cashMovements = (input.cashMovements ?? []).filter(
     (movement) => movement.businessDate === input.businessDate,
   )
-  const otherCashIn = roundMoney(cashMovements
-    .filter((movement) => movement.kind === "IN")
-    .reduce((sum, movement) => sum + Math.max(0, movement.amount), 0))
-  const otherCashOut = roundMoney(cashMovements
-    .filter((movement) => movement.kind === "OUT")
-    .reduce((sum, movement) => sum + Math.max(0, movement.amount), 0))
+  for (const movement of cashMovements) {
+    const method = movement.paymentMethod ?? "Cash"
+    if (movement.kind === "IN") addAmount(otherIncome, method, movement.amount)
+    else addAmount(otherExpenses, method, movement.amount)
+  }
+  const otherCashIn = otherIncome.cash
+  const otherCashOut = otherExpenses.cash
 
   const openingCash = validateDailyRegisterMoney(input.openingCash, "Opening cash")
   const expectedCash = roundMoney(
@@ -169,15 +204,19 @@ export function calculateDailyRegisterSummary(input: {
     otherCashIn -
     refunds.cash -
     supplierPayments.cash -
+    purchases.cash -
     otherCashOut,
   )
 
   return {
     salesCount,
     sales,
+    purchases,
     customerCollections,
     refunds,
     supplierPayments,
+    otherIncome,
+    otherExpenses,
     openingCash,
     otherCashIn,
     otherCashOut,
