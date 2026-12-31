@@ -272,7 +272,7 @@ export default function Suppliers() {
     const rows = buildSupplierExportRows(suppliers)
     const filename = `suppliers-${new Date().toISOString().slice(0, 10)}`
     if (format === "csv") {
-      const blob = new Blob([`\\uFEFF${supplierRowsToCsv(rows)}`], { type: "text/csv;charset=utf-8" })
+      const blob = new Blob([`\uFEFF${supplierRowsToCsv(rows)}`], { type: "text/csv;charset=utf-8" })
       const url = URL.createObjectURL(blob)
       const link = document.createElement("a")
       link.href = url
@@ -306,7 +306,7 @@ export default function Suppliers() {
       })
       const parsed = parseSupplierImportRows(rows)
       if (parsed.invalidRows.length) {
-        throw new Error(parsed.invalidRows.map((row) => `Row ${row.rowNumber}: ${row.message}`).join("\\n"))
+        throw new Error(parsed.invalidRows.map((row) => `Row ${row.rowNumber}: ${row.message}`).join("\n"))
       }
       if (!parsed.records.length) throw new Error("No supplier records were found in this file.")
       const summary = importSuppliers(parsed.records)
