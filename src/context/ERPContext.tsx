@@ -37,7 +37,7 @@ import { ERP_UNITS_EVENT } from "../lib/erpUnits"
 import { PRODUCT_CATEGORIES_EVENT } from "../lib/productCategories"
 import { isBuiltInDemoProduct, removeBuiltInDemoData } from "../lib/demoDataCleanup"
 import { ERP_SUPPLIERS_STORAGE_KEY } from "../lib/erpStorageKeys"
-import { linkPurchasesToSuppliers, normalizeSupplierRecords, validateSupplierInput, type Supplier, type SupplierInput } from "../lib/supplierManagement"
+import { linkPurchasesToSuppliers, mergeImportedSuppliers, normalizeSupplierRecords, validateSupplierInput, type Supplier, type SupplierInput, type SupplierImportRecord } from "../lib/supplierManagement"
 import { applySupplierInvoicePayment, buildSupplierInvoice, type CreateSupplierInvoiceInput, type RecordSupplierInvoicePaymentInput, type SupplierInvoice } from "../lib/supplierInvoices"
 export type { Supplier } from "../lib/supplierManagement"
 import { validateStockWriteOff } from "../lib/stockAdjustment"
@@ -77,9 +77,15 @@ import { DEFAULT_CHART_OF_ACCOUNTS, buildChartOfAccount, validateChartOfAccountI
 import { buildJournalEntry, postJournalEntry as postJournalEntryRecord, type JournalEntry, type JournalEntryInput } from "../lib/journalEntries"
 import {
   calculateDailyRegisterSummary,
+  buildDailyRegisterActivity,
+  buildDailyRegisterSession,
+  closeDailyRegisterSession,
   getBusinessDate,
+  getCarriedForwardCash,
+  isValidBusinessDate,
   validateDailyRegisterMoney,
   type DailyCashMovementKind,
+  type DailyRegisterActivity,
   type DailyRegisterCashMovement,
   type DailyRegisterSession,
   type DailyRegisterSummary,
@@ -174,6 +180,8 @@ export type InventoryLot = {
   actualPurchasePrice?: number
   warehouseId?: string
   locationId?: string | null
+  /** Goods received on consignment are tracked separately from owned stock purchases. */
+  consignment?: boolean
 }
 
 export type InventoryMovement = {
@@ -234,6 +242,8 @@ export type PaymentMethod =
   | "Card"
   | "Credit"
   | "Bank Transfer"
+
+export type PurchaseSettlementType = "Cash" | "Card" | "Credit" | "Consignment"
 
 export type CardPaymentOption =
   | "Visa"
@@ -360,6 +370,12 @@ export type Purchase = {
   subtotal: number
   total: number
   status: "Received"
+  /** Document/GRN date; createdAt remains the actual ERP posting time. */
+  purchaseDate?: string
+  /** How this goods receipt was settled at the time stock was received. */
+  settlementType?: PurchaseSettlementType
+  paidAmount?: number
+  outstandingAmount?: number
   items: PurchaseItem[]
 
   warehouseId?: string
@@ -397,6 +413,7 @@ type CreatePurchaseInput = {
   purchaseOrderId?: string
   grnNumber?: string
   purchaseDate?: string
+  settlementType?: PurchaseSettlementType
   items: {
     productId: string
     quantity: number
@@ -445,6 +462,7 @@ type ERPContextValue = {
   createSupplier: (input: SupplierInput) => Supplier
   updateSupplier: (id: string, input: SupplierInput) => void
   deleteSupplier: (id: string) => void
+  importSuppliers: (records: SupplierImportRecord[]) => { created: number; updated: number }
   supplierInvoices: SupplierInvoice[]
   createSupplierInvoice: (input: CreateSupplierInvoiceInput) => SupplierInvoice
   recordSupplierInvoicePayment: (id: string, input: RecordSupplierInvoicePaymentInput) => SupplierInvoice
@@ -547,6 +565,9 @@ type ERPContextValue = {
   postStockCount: (id: string) => void
   cancelStockCount: (id: string) => void
   dailyRegisters: DailyRegisterSession[]
+  ensureDailyRegisterOpen: (businessDate?: string, openedBy?: string) => DailyRegisterSession
+  closeDailyRegister: (input: { businessDate: string; countedCash?: number; closedBy?: string; notes?: string }) => DailyRegisterSession
+  setDailyRegisterOpeningCash: (input: { businessDate: string; openingCash: number; openedBy?: string }) => DailyRegisterSession
   dailyCashMovements: DailyRegisterCashMovement[]
   addDailyCashMovement: (input: {
     businessDate?: string
@@ -554,6 +575,7 @@ type ERPContextValue = {
     category: string
     amount: number
     note?: string
+    paymentMethod?: PaymentMethod
   }) => DailyRegisterCashMovement
   saveDailyCashReconciliation: (input: {
     businessDate: string
@@ -563,6 +585,7 @@ type ERPContextValue = {
     notes?: string
   }) => DailyRegisterSession
   getDailyRegisterSummary: (businessDate: string, openingCash?: number) => DailyRegisterSummary
+  getDailyRegisterActivity: (businessDate: string) => DailyRegisterActivity[]
 }
 
 const initialProducts: Product[] = []
@@ -1449,7 +1472,7 @@ export function ERPProvider({
     mode: InventoryImportMode,
   ) {
     if (loadResult.error) {
-      throw new Error("The saved ERP data could not be validated. Restore a valid backup in Settings before importing inventory. " + loadResult.error)
+      throw new Error("The saved ERP data could not be validated. Restore a valid backup before importing inventory. " + loadResult.error)
     }
 
     const defaultWarehouse = store.warehouses.find((warehouse) => warehouse.active && warehouse.type === "MAIN")
@@ -1457,47 +1480,64 @@ export function ERPProvider({
     if (records.some((record) => record.quantity > 0) && !defaultWarehouse) {
       throw new Error("Create and activate a main warehouse before importing stock. Imported quantities cannot be sold while they are not assigned to a warehouse.")
     }
+
+    // Inventory files often contain a supplier name on each GRN/lot row.
+    // Create or update matching supplier-master entries as part of the same
+    // import, then stamp their IDs onto lots and unlinked purchase records.
+    const importedSupplierNames = [...new Set(records
+      .map((record) => (record.supplierName ?? "").trim())
+      .filter(Boolean))]
+    const supplierMerge = mergeImportedSuppliers(
+      store.suppliers ?? [],
+      importedSupplierNames.map((name) => ({ name })),
+    )
+    const supplierIdByName = new Map(
+      supplierMerge.suppliers.map((supplier) => [supplier.name.trim().toLowerCase(), supplier.id]),
+    )
+
     const result = buildImportedInventory(
       store.products,
       store.inventoryLots,
       records,
       mode,
       defaultWarehouse?.id,
+      supplierIdByName,
     )
+    result.suppliersCreated = supplierMerge.created
+    result.suppliersUpdated = supplierMerge.updated
+
+    const nextLots = result.inventoryLots.map((lot) => {
+      if (lot.supplierId || !lot.supplierName) return lot
+      const supplierId = supplierIdByName.get(lot.supplierName.trim().toLowerCase())
+      return supplierId ? { ...lot, supplierId } : lot
+    })
+    const nextPurchases = (store.purchases ?? []).map((purchase) => {
+      if (purchase.supplierId) return purchase
+      const supplierId = supplierIdByName.get(purchase.supplierName.trim().toLowerCase())
+      return supplierId ? { ...purchase, supplierId } : purchase
+    })
     const nextStore: StoredData = {
       ...store,
       products: result.products,
-      inventoryLots: result.inventoryLots,
+      inventoryLots: nextLots,
+      suppliers: supplierMerge.suppliers,
+      purchases: nextPurchases,
     }
     const nextRaw = JSON.stringify(nextStore)
     const storedRaw = localStorage.getItem(ERP_STORAGE_KEY)
     const currentRaw = storedRaw ?? JSON.stringify(store)
-    const backupBase =
-      `${ERP_STORAGE_KEY}-backup-${new Date().toISOString().replace(/[:.]/g, "-")}`
+    const backupBase = `${ERP_STORAGE_KEY}-backup-${new Date().toISOString().replace(/[:.]/g, "-")}`
     let backupKey = backupBase
     let backupIndex = 1
-    while (localStorage.getItem(backupKey) !== null) {
-      backupKey = `${backupBase}-${backupIndex++}`
-    }
+    while (localStorage.getItem(backupKey) !== null) backupKey = `${backupBase}-${backupIndex++}`
 
     const byteSize = (value: string) => value.length * 2
     const storageEstimate = await navigator.storage?.estimate()
-    if (
-      storageEstimate?.quota !== undefined &&
-      storageEstimate.usage !== undefined
-    ) {
-      const addedBytes =
-        byteSize(backupKey) +
-        byteSize(currentRaw) +
-        byteSize(ERP_STORAGE_KEY) +
-        byteSize(nextRaw) -
-        (storedRaw === null
-          ? 0
-          : byteSize(ERP_STORAGE_KEY) + byteSize(storedRaw))
+    if (storageEstimate?.quota !== undefined && storageEstimate.usage !== undefined) {
+      const addedBytes = byteSize(backupKey) + byteSize(currentRaw) + byteSize(ERP_STORAGE_KEY) + byteSize(nextRaw) -
+        (storedRaw === null ? 0 : byteSize(ERP_STORAGE_KEY) + byteSize(storedRaw))
       if (storageEstimate.usage + addedBytes > storageEstimate.quota) {
-        throw new Error(
-          "There may not be enough browser storage for both the import and its required backup. Free browser storage and try again.",
-        )
+        throw new Error("There may not be enough browser storage for both the import and its required backup. Free browser storage and try again.")
       }
     }
 
@@ -1505,10 +1545,9 @@ export function ERPProvider({
       localStorage.setItem(backupKey, currentRaw)
       localStorage.setItem(ERP_STORAGE_KEY, nextRaw)
     } catch (error) {
-      const reason =
-        error instanceof DOMException && error.name === "QuotaExceededError"
-          ? "Browser storage is full. The import was not saved; the original ERP data remains unchanged."
-          : `The import could not be saved. The original ERP data remains unchanged. ${error instanceof Error ? error.message : String(error)}`
+      const reason = error instanceof DOMException && error.name === "QuotaExceededError"
+        ? "Browser storage is full. The import was not saved; the original ERP data remains unchanged."
+        : `The import could not be saved. The original ERP data remains unchanged. ${error instanceof Error ? error.message : String(error)}`
       throw new Error(reason)
     }
 
@@ -2909,6 +2948,27 @@ export function ERPProvider({
     })
   }
 
+  function importSuppliers(records: SupplierImportRecord[]) {
+    if (!records.length) throw new Error("Choose at least one supplier to import.")
+    const merged = mergeImportedSuppliers(store.suppliers ?? [], records)
+    if (merged.invalidRows.length) {
+      throw new Error(merged.invalidRows.map((item) => `Row ${item.rowNumber}: ${item.message}`).join(" "))
+    }
+    const byName = new Map(merged.suppliers.map((supplier) => [supplier.name.trim().toLowerCase(), supplier.id]))
+    const inventoryLots = (store.inventoryLots ?? []).map((lot) => {
+      if (lot.supplierId || !lot.supplierName) return lot
+      const supplierId = byName.get(lot.supplierName.trim().toLowerCase())
+      return supplierId ? { ...lot, supplierId } : lot
+    })
+    const purchases = (store.purchases ?? []).map((purchase) => {
+      if (purchase.supplierId) return purchase
+      const supplierId = byName.get(purchase.supplierName.trim().toLowerCase())
+      return supplierId ? { ...purchase, supplierId } : purchase
+    })
+    persistStore({ ...store, suppliers: merged.suppliers, inventoryLots, purchases })
+    return { created: merged.created, updated: merged.updated }
+  }
+
   function createSupplierInvoice(input: CreateSupplierInvoiceInput) {
     const invoice = buildSupplierInvoice(
       input,
@@ -2923,11 +2983,110 @@ export function ERPProvider({
     return invoice
   }
 
+  function ensureDailyRegisterOpen(businessDate = getBusinessDate(), openedBy = "System"): DailyRegisterSession {
+    if (!isValidBusinessDate(businessDate)) throw new Error("Choose a valid business date to open.")
+    const sessions = [...(store.dailyRegisters ?? [])]
+    const existing = sessions.find((item) => item.businessDate === businessDate)
+    const now = new Date()
+    const updatedSessions = sessions.map((session) => {
+      if (session.status !== "OPEN" || session.businessDate >= businessDate) return session
+      const summary = getDailyRegisterSummary(session.businessDate, session.openingCash)
+      return closeDailyRegisterSession({
+        session,
+        summary,
+        closedBy: "System · automatic day rollover",
+        notes: session.notes || "Automatically closed when the next business day opened.",
+        now,
+      })
+    })
+    if (existing) {
+      const changed = updatedSessions.some((session) => {
+        const previous = sessions.find((item) => item.businessDate === session.businessDate)
+        return previous?.status !== session.status || previous?.closedAt !== session.closedAt
+      })
+      if (changed) persistStore({ ...store, dailyRegisters: updatedSessions })
+      return updatedSessions.find((item) => item.businessDate === businessDate) ?? existing
+    }
+    const openingCash = getCarriedForwardCash(updatedSessions, businessDate, 0)
+    const opened = buildDailyRegisterSession({ businessDate, openingCash, openedBy, now })
+    persistStore({
+      ...store,
+      dailyRegisters: [opened, ...updatedSessions.filter((item) => item.businessDate !== businessDate)],
+    })
+    return opened
+  }
+
+  function closeDailyRegister(input: {
+    businessDate: string
+    countedCash?: number
+    closedBy?: string
+    notes?: string
+  }): DailyRegisterSession {
+    if (!isValidBusinessDate(input.businessDate)) throw new Error("Choose a valid business date to close.")
+    const current = (store.dailyRegisters ?? []).find((item) => item.businessDate === input.businessDate)
+      ?? ensureDailyRegisterOpen(input.businessDate, input.closedBy || "System")
+    if (current.status === "CLOSED") return current
+    const summary = getDailyRegisterSummary(input.businessDate, current.openingCash)
+    const closed = closeDailyRegisterSession({
+      session: current,
+      summary,
+      countedCash: input.countedCash,
+      closedBy: input.closedBy,
+      notes: input.notes,
+    })
+    persistStore({
+      ...store,
+      dailyRegisters: [closed, ...(store.dailyRegisters ?? []).filter((item) => item.businessDate !== input.businessDate)],
+    })
+    return closed
+  }
+
+  function setDailyRegisterOpeningCash(input: {
+    businessDate: string
+    openingCash: number
+    openedBy?: string
+  }): DailyRegisterSession {
+    if (!isValidBusinessDate(input.businessDate)) throw new Error("Choose a valid business date to set its opening float.")
+    assertCurrentBusinessDayOpen(input.businessDate)
+    const existing = (store.dailyRegisters ?? []).find((item) => item.businessDate === input.businessDate)
+    const session = existing ?? ensureDailyRegisterOpen(input.businessDate, input.openedBy || "System")
+    if (session.status !== "OPEN") throw new Error("This daily register is already closed.")
+    if (getDailyRegisterActivity(input.businessDate).length > 0) {
+      throw new Error("The opening float can only be changed before the first transaction of the day.")
+    }
+    const updated = { ...session, openingCash: validateDailyRegisterMoney(input.openingCash, "Opening cash") }
+    persistStore({
+      ...store,
+      dailyRegisters: [updated, ...(store.dailyRegisters ?? []).filter((item) => item.businessDate !== input.businessDate)],
+    })
+    return updated
+  }
+
+  function assertCurrentBusinessDayOpen(businessDate = getBusinessDate()) {
+    const current = (store.dailyRegisters ?? []).find((item) => item.businessDate === businessDate)
+    if (current?.status === "CLOSED") {
+      throw new Error(`The register for ${businessDate} is closed. Open the next business day before posting more transactions.`)
+    }
+  }
+
   function getDailyRegisterSummary(businessDate: string, openingCash = 0): DailyRegisterSummary {
     return calculateDailyRegisterSummary({
       businessDate,
       openingCash: validateDailyRegisterMoney(openingCash, "Opening cash"),
       sales: store.sales,
+      customerPayments: store.customerPayments ?? [],
+      returns: store.salesReturns ?? [],
+      purchases: store.purchases ?? [],
+      supplierInvoices: store.supplierInvoices ?? [],
+      cashMovements: store.dailyCashMovements ?? [],
+    })
+  }
+
+  function getDailyRegisterActivity(businessDate: string): DailyRegisterActivity[] {
+    return buildDailyRegisterActivity({
+      businessDate,
+      sales: store.sales ?? [],
+      purchases: store.purchases ?? [],
       customerPayments: store.customerPayments ?? [],
       returns: store.salesReturns ?? [],
       supplierInvoices: store.supplierInvoices ?? [],
@@ -2941,6 +3100,7 @@ export function ERPProvider({
     category: string
     amount: number
     note?: string
+    paymentMethod?: PaymentMethod
   }) {
     if (input.kind !== "IN" && input.kind !== "OUT") {
       throw new Error("Choose cash received or cash paid out.")
@@ -2953,6 +3113,7 @@ export function ERPProvider({
     if (!note) throw new Error("Add a short note for this cash movement.")
     const now = new Date()
     const businessDate = input.businessDate ?? getBusinessDate(now)
+    assertCurrentBusinessDayOpen(businessDate)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(businessDate)) {
       throw new Error("Choose a valid business date for this cash movement.")
     }
@@ -2964,6 +3125,7 @@ export function ERPProvider({
       amount,
       note,
       createdAt: now.toISOString(),
+      paymentMethod: input.paymentMethod ?? "Cash",
     }
     persistStore({
       ...store,
@@ -3014,17 +3176,30 @@ export function ERPProvider({
   }
 
   function recordSupplierInvoicePayment(id: string, input: RecordSupplierInvoicePaymentInput) {
+    assertCurrentBusinessDayOpen()
     const current = (store.supplierInvoices ?? []).find((item) => item.id === id)
     if (!current) throw new Error("Supplier invoice not found.")
     const updated = applySupplierInvoicePayment(current, input)
+    const paidRatio = current.amount > 0 ? updated.paidAmount / current.amount : 0
+    const nextPurchases = (store.purchases ?? []).map((purchase) => {
+      if (!current.purchaseIds.includes(purchase.id)) return purchase
+      const paidAmount = Math.round((purchase.total * paidRatio + Number.EPSILON) * 100) / 100
+      return {
+        ...purchase,
+        paidAmount,
+        outstandingAmount: Math.max(0, Math.round((purchase.total - paidAmount + Number.EPSILON) * 100) / 100),
+      }
+    })
     persistStore({
       ...store,
+      purchases: nextPurchases,
       supplierInvoices: (store.supplierInvoices ?? []).map((item) => item.id === id ? updated : item),
     })
     return updated
   }
 
   function createSalesReturn(input: CreateSalesReturnInput): SalesReturn {
+    assertCurrentBusinessDayOpen()
     const sale = store.sales.find((item) => item.id === input.saleId)
     const existingReturns = store.salesReturns ?? []
     const salesReturn = buildSalesReturn(input, sale, store.products, existingReturns)
@@ -3114,6 +3289,7 @@ export function ERPProvider({
   }
 
   function createPurchaseReturn(input: CreatePurchaseReturnInput): PurchaseReturn {
+    assertCurrentBusinessDayOpen()
     const purchase = store.purchases.find((item) => item.id === input.purchaseId)
     const purchaseReturn = buildPurchaseReturn(
       input,
@@ -3193,6 +3369,7 @@ export function ERPProvider({
   }
 
   function recordCustomerPayment(input: RecordCustomerPaymentInput) {
+    assertCurrentBusinessDayOpen()
     const payment = buildCustomerPayment(
       input,
       store.sales,
@@ -3493,6 +3670,7 @@ export function ERPProvider({
   function createPurchase(
     input: CreatePurchaseInput,
   ): Purchase {
+    assertCurrentBusinessDayOpen()
     const selectedSupplier = input.supplierId
       ? store.suppliers.find((item) => item.id === input.supplierId)
       : undefined
@@ -3500,6 +3678,10 @@ export function ERPProvider({
       throw new Error("Select an active supplier.")
     }
     const resolvedSupplierName = selectedSupplier?.name ?? input.supplierName.trim()
+    const settlementType: PurchaseSettlementType = input.settlementType ?? "Credit"
+    if (!["Cash", "Card", "Credit", "Consignment"].includes(settlementType)) {
+      throw new Error("Choose Cash, Card, Credit or Consignment as the purchase settlement type.")
+    }
     const receivingOrder = input.purchaseOrderId
       ? (store.purchaseOrders ?? []).find((item) => item.id === input.purchaseOrderId)
       : undefined
@@ -3678,6 +3860,7 @@ export function ERPProvider({
           bonusQuantity: item.bonusQuantity,
           actualPurchasePrice: item.purchasePrice,
           purchaseUnit: item.purchaseUnit,
+          consignment: settlementType === "Consignment",
         }
         updatedLots.push(receiptLot)
 
@@ -3735,10 +3918,14 @@ export function ERPProvider({
       warehouseName: receivingWarehouse.name,
       locationId: receivingLocation?.id ?? null,
       locationName: receivingLocation?.name ?? "",
-      createdAt: receivedAt,
+      createdAt: new Date().toISOString(),
+      purchaseDate: receiptDate,
       subtotal,
       total: subtotal,
       status: "Received",
+      settlementType,
+      paidAmount: settlementType === "Cash" || settlementType === "Card" ? subtotal : 0,
+      outstandingAmount: settlementType === "Credit" ? subtotal : 0,
       items: purchaseItems,
     }
 
@@ -3765,6 +3952,9 @@ export function ERPProvider({
             locationName: receivingLocation?.name ?? "",
             referenceType: receivingOrder ? "PURCHASE_ORDER_RECEIPT" : "PURCHASE",
             referenceId: purchase.id,
+            settlementType: purchase.settlementType ?? "Credit",
+            paidAmount: purchase.paidAmount ?? 0,
+            outstandingAmount: purchase.outstandingAmount ?? 0,
             purchaseOrderId: receivingOrder?.id,
             purchaseOrderNumber: receivingOrder?.purchaseOrderNumber,
             referenceNumber: purchase.purchaseNumber,
@@ -3779,7 +3969,7 @@ export function ERPProvider({
             actualPurchasePrice: item.actualPurchasePrice ?? item.purchasePrice,
             totalPaidCost: item.total,
             grnNumber: purchase.grnNumber ?? purchase.purchaseNumber,
-            purchaseDate: purchase.createdAt.slice(0, 10),
+            purchaseDate: purchase.purchaseDate ?? purchase.createdAt.slice(0, 10),
             lotId: item.lotId ?? null,
             conversionFactor: item.conversionFactor ?? 1,
             baseUnit: item.baseUnit ?? "",
@@ -3814,6 +4004,7 @@ export function ERPProvider({
   function completeSale(
     input: CompleteSaleInput,
   ): Sale {
+    assertCurrentBusinessDayOpen()
     if (!input.items.length) {
       throw new Error(
         "Cannot complete a sale with no items.",
@@ -4153,6 +4344,41 @@ export function ERPProvider({
     return sale
   }
 
+  useEffect(() => {
+    if (!cloudReady || !companyId) return
+
+    const syncBusinessDay = () => {
+      if (document.visibilityState === "hidden") return
+      try {
+        ensureDailyRegisterOpen(getBusinessDate(), "System")
+      } catch {
+        // The register page exposes a visible validation message. Do not
+        // interrupt sales or cloud hydration with a background alert.
+      }
+    }
+
+    syncBusinessDay()
+    window.addEventListener("focus", syncBusinessDay)
+    document.addEventListener("visibilitychange", syncBusinessDay)
+    const intervalId = window.setInterval(syncBusinessDay, 30_000)
+
+    return () => {
+      window.clearInterval(intervalId)
+      window.removeEventListener("focus", syncBusinessDay)
+      document.removeEventListener("visibilitychange", syncBusinessDay)
+    }
+  }, [
+    cloudReady,
+    companyId,
+    store.dailyRegisters,
+    store.sales,
+    store.purchases,
+    store.customerPayments,
+    store.salesReturns,
+    store.supplierInvoices,
+    store.dailyCashMovements,
+  ])
+
   if (loadResult.error) {
     return (
       <main className="min-h-screen bg-slate-50 p-4 text-slate-900 md:p-8">
@@ -4266,6 +4492,7 @@ export function ERPProvider({
         createSupplier,
         updateSupplier,
         deleteSupplier,
+        importSuppliers,
         supplierInvoices: store.supplierInvoices ?? [],
         createSupplierInvoice,
         recordSupplierInvoicePayment,
@@ -4285,10 +4512,14 @@ export function ERPProvider({
         cancelStockTransfer,
         stockCounts: store.stockCounts ?? [],
         dailyRegisters: store.dailyRegisters ?? [],
+        ensureDailyRegisterOpen,
+        closeDailyRegister,
+        setDailyRegisterOpeningCash,
         dailyCashMovements: store.dailyCashMovements ?? [],
         addDailyCashMovement,
         saveDailyCashReconciliation,
         getDailyRegisterSummary,
+        getDailyRegisterActivity,
         createStockCount,
         updateStockCountLine,
         submitStockCount,

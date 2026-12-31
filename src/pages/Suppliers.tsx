@@ -1,8 +1,11 @@
-import { useMemo, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import {
   Building2,
   Edit3,
   History,
+  Download,
+  FileSpreadsheet,
+  Upload,
   Mail,
   Phone,
   Plus,
@@ -11,6 +14,8 @@ import {
   X,
 } from "lucide-react"
 import { useERP, type Supplier } from "../context/ERPContext"
+import * as XLSX from "xlsx"
+import { buildSupplierExportRows, parseSupplierImportRows, supplierRowsToCsv } from "../lib/supplierManagement"
 
 type SupplierForm = Omit<Supplier, "id">
 
@@ -38,6 +43,7 @@ export default function Suppliers() {
     createSupplier,
     updateSupplier,
     deleteSupplier,
+    importSuppliers,
   } = useERP()
 
   const [search, setSearch] = useState("")
@@ -50,6 +56,9 @@ export default function Suppliers() {
     emptyForm,
   )
   const [error, setError] = useState("")
+  const [importError, setImportError] = useState("")
+  const [importMessage, setImportMessage] = useState("")
+  const supplierFileRef = useRef<HTMLInputElement>(null)
 
   const supplierStats = useMemo(() => {
     const map = new Map<
@@ -259,6 +268,56 @@ export default function Suppliers() {
     }
   }
 
+  function exportSuppliers(format: "csv" | "xlsx") {
+    const rows = buildSupplierExportRows(suppliers)
+    const filename = `suppliers-${new Date().toISOString().slice(0, 10)}`
+    if (format === "csv") {
+      const blob = new Blob([`\uFEFF${supplierRowsToCsv(rows)}`], { type: "text/csv;charset=utf-8" })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement("a")
+      link.href = url
+      link.download = `${filename}.csv`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 0)
+      return
+    }
+    const worksheet = XLSX.utils.aoa_to_sheet(rows)
+    const workbook = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Suppliers")
+    XLSX.writeFile(workbook, `${filename}.xlsx`)
+  }
+
+  async function importSupplierFile(file?: File) {
+    setImportError("")
+    setImportMessage("")
+    if (!file) return
+    try {
+      const bytes = await file.arrayBuffer()
+      const workbook = XLSX.read(bytes, { type: "array", raw: true })
+      const firstSheet = workbook.SheetNames[0]
+      if (!firstSheet) throw new Error("The selected file does not contain a worksheet.")
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[firstSheet], {
+        header: 1,
+        raw: false,
+        defval: "",
+        blankrows: false,
+      })
+      const parsed = parseSupplierImportRows(rows)
+      if (parsed.invalidRows.length) {
+        throw new Error(parsed.invalidRows.map((row) => `Row ${row.rowNumber}: ${row.message}`).join("\n"))
+      }
+      if (!parsed.records.length) throw new Error("No supplier records were found in this file.")
+      const summary = importSuppliers(parsed.records)
+      setImportMessage(`Supplier import complete: ${summary.created} created, ${summary.updated} updated. Existing supplier details were preserved where imported cells were blank.`)
+    } catch (caught) {
+      setImportError(caught instanceof Error ? caught.message : "Could not import suppliers.")
+    } finally {
+      if (supplierFileRef.current) supplierFileRef.current.value = ""
+    }
+  }
+
   function formatDate(
     value: string | null,
   ) {
@@ -313,16 +372,36 @@ export default function Suppliers() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={openAdd}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
-            Add Supplier
-          </button>
-        </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={supplierFileRef}
+              type="file"
+              accept=".csv,.xlsx,.xls"
+              className="hidden"
+              onChange={(event) => void importSupplierFile(event.target.files?.[0])}
+            />
+            <button type="button" onClick={() => supplierFileRef.current?.click()} className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              <Upload className="h-4 w-4" /> Import
+            </button>
+            <button type="button" onClick={() => exportSuppliers("csv")} className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              <Download className="h-4 w-4" /> Export CSV
+            </button>
+            <button type="button" onClick={() => exportSuppliers("xlsx")} className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              <FileSpreadsheet className="h-4 w-4" /> Export Excel
+            </button>
+            <button
+              type="button"
+              onClick={openAdd}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-800"
+            >
+              <Plus className="h-4 w-4" />
+              Add Supplier
+            </button>
+                  </div>
 
+        {importError && <div role="alert" className="mb-4 whitespace-pre-line rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">{importError}</div>}
+        {importMessage && <div role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{importMessage}</div>}
+        <p className="mb-3 text-xs text-slate-500">Import CSV / Excel using a Supplier Name column. Phone and contact details are optional. Export the full supplier master at any time.</p>
         <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-sm text-slate-500">

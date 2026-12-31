@@ -11,7 +11,7 @@ import {
   X,
   Minimize2,
 } from "lucide-react"
-import { useERP, type Purchase } from "../context/ERPContext"
+import { useERP, type Purchase, type PurchaseSettlementType } from "../context/ERPContext"
 import { getERPSettings } from "../lib/erpSettings"
 import {
   clearPurchaseDraft,
@@ -69,6 +69,7 @@ export default function Purchasing() {
   const [supplierInvoice, setSupplierInvoice] = useState(initialPurchaseDraft?.supplierInvoice ?? "")
   const [purchaseDate, setPurchaseDate] = useState(initialPurchaseDraft?.purchaseDate ?? new Date().toISOString().slice(0, 10))
   const [grnNumber, setGrnNumber] = useState(initialPurchaseDraft?.grnNumber ?? "")
+  const [settlementType, setSettlementType] = useState<PurchaseSettlementType>(initialPurchaseDraft?.settlementType ?? "Credit")
   const [bonusQuantity, setBonusQuantity] = useState(initialPurchaseDraft?.bonusQuantity ?? "0")
   const [mrp, setMrp] = useState(initialPurchaseDraft?.mrp ?? "")
   const [barcode, setBarcode] = useState(initialPurchaseDraft?.barcode ?? "")
@@ -143,6 +144,7 @@ export default function Purchasing() {
     setSupplierInvoice("")
     setPurchaseDate(new Date().toISOString().slice(0, 10))
     setGrnNumber("")
+    setSettlementType("Credit")
     setBonusQuantity("0")
     setMrp("")
     setBarcode("")
@@ -169,6 +171,7 @@ export default function Purchasing() {
         supplierInvoice,
         purchaseDate,
         grnNumber,
+        settlementType,
         bonusQuantity,
         mrp,
         barcode,
@@ -213,6 +216,7 @@ export default function Purchasing() {
         supplierInvoice,
         purchaseDate,
         grnNumber,
+        settlementType,
         bonusQuantity,
         mrp,
         barcode,
@@ -230,7 +234,7 @@ export default function Purchasing() {
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not save the purchase draft.")
     }
-  }, [showForm, supplierId, supplierInvoice, grnNumber, bonusQuantity, mrp, barcode, selectedProductId, quantity, purchasePrice, selectedPackageId, batch, expiry, lines, warehouseId, locationId])
+  }, [showForm, supplierId, supplierInvoice, grnNumber, settlementType, bonusQuantity, mrp, barcode, selectedProductId, quantity, purchasePrice, selectedPackageId, batch, expiry, lines, warehouseId, locationId])
 
   function selectProduct(productId: string) {
     setSelectedProductId(productId)
@@ -461,6 +465,7 @@ export default function Purchasing() {
         supplierInvoice,
         purchaseDate,
         grnNumber,
+        settlementType,
         warehouseId,
         locationId: locationId || null,
         items: lines.map((line) => ({
@@ -836,6 +841,22 @@ export default function Purchasing() {
                       onChange={(event) => setPurchaseDate(event.target.value)}
                       className="h-11 w-full rounded-xl border border-slate-200 px-4 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                     />
+                  </div>
+                  <div>
+                    <label className="mb-2 block text-sm font-medium text-slate-700">Payment / Settlement Type</label>
+                    <select
+                      value={settlementType}
+                      onChange={(event) => setSettlementType(event.target.value as PurchaseSettlementType)}
+                      className="h-11 w-full rounded-xl border border-slate-200 bg-white px-4 text-sm outline-none focus:border-slate-400"
+                    >
+                      <option value="Cash">Cash — paid immediately</option>
+                      <option value="Card">Card — paid immediately</option>
+                      <option value="Credit">Credit — payable to supplier</option>
+                      <option value="Consignment">Consignment — supplier-owned stock</option>
+                    </select>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Cash and card affect today's cash register. Credit remains payable. Consignment is tracked separately from owned stock.
+                    </p>
                   </div>
                   <div>
                     <label className="mb-2 block text-sm font-medium text-slate-700">GRN Number</label>
@@ -1248,6 +1269,7 @@ export default function Purchasing() {
                     <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Purchase Details</p>
                     <p className="mt-2 text-sm text-slate-700">Date: {formatDate(selectedPurchase.createdAt)}</p>
                     <p className="mt-1 text-sm text-slate-700">Status: {selectedPurchase.status}</p>
+                    <p className="mt-1 text-sm text-slate-700">Settlement: {selectedPurchase.settlementType ?? "Not recorded"} · Paid: {formatCurrency(selectedPurchase.paidAmount ?? 0)} · Outstanding: {formatCurrency(selectedPurchase.outstandingAmount ?? 0)}</p>
                   </div>
                 </div>
 

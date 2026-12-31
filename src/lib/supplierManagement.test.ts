@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
+  buildSupplierExportRows,
   linkPurchasesToSuppliers,
+  mergeImportedSuppliers,
+  parseSupplierImportRows,
+  supplierRowsToCsv,
   normalizeSupplierRecords,
   validateSupplierInput,
   type Supplier,
@@ -82,4 +86,40 @@ describe("central supplier master helpers", () => {
     expect(() => validateSupplierInput(input, [supplier])).toThrow(/already exists/)
     expect(validateSupplierInput(input, [supplier], "SUP-1").name).toBe("ABC Medical")
   })
+
+  it("imports suppliers by name and updates existing records without erasing known details", () => {
+    const parsed = parseSupplierImportRows([
+      ["Supplier Name", "Phone", "Email", "Tax Number"],
+      [" Health Supplies ", "", "new@example.com", "VAT-001"],
+      ["New Supplier", "", "", ""],
+      ["", "", "", ""],
+    ])
+    expect(parsed.invalidRows).toEqual([])
+    const merged = mergeImportedSuppliers([{
+      id: "SUP-1", name: "Health Supplies", contactPerson: "A", phone: "123",
+      email: "old@example.com", address: "Office", taxNumber: "", status: "Active",
+    }], parsed.records, 123)
+    expect(merged.created).toBe(1)
+    expect(merged.updated).toBe(1)
+    expect(merged.suppliers[0]).toMatchObject({
+      id: "SUP-1", phone: "123", email: "new@example.com", address: "Office", taxNumber: "VAT-001",
+    })
+    expect(merged.suppliers[1]).toMatchObject({ id: "SUP-IMP-123-2", name: "New Supplier", phone: "" })
+  })
+
+  it("exports supplier master data with a stable CSV header and escaped values", () => {
+    const rows = buildSupplierExportRows([{
+      id: "SUP-1", name: 'Health, "Plus"', contactPerson: "A",
+      phone: "123", email: "a@example.com", address: "Unit 1",
+      taxNumber: "VAT", status: "Active",
+    }])
+    const csv = supplierRowsToCsv(rows)
+    expect(rows[0]).toEqual(["Supplier ID", "Supplier Name", "Contact Person", "Phone", "Email", "Address", "Tax Number", "Status"])
+    expect(csv).toContain('"Health, ""Plus"""')
+  })
+
+  it("rejects supplier import files without a Supplier Name column", () => {
+    expect(() => parseSupplierImportRows([["Phone"], ["123"]])).toThrow("Supplier Name")
+  })
+
 })

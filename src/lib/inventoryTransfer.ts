@@ -89,6 +89,8 @@ export type InventoryImportResult = {
   createdLots: number
   updatedLots: number
   totalImportedQuantity: number
+  suppliersCreated?: number
+  suppliersUpdated?: number
 }
 
 export const INVENTORY_EXPORT_HEADERS = [
@@ -463,6 +465,7 @@ export function applyInventoryImport(
   records: InventoryImportRecord[],
   mode: InventoryImportMode,
   defaultWarehouseId?: string,
+  supplierIdByName: ReadonlyMap<string, string> = new Map(),
 ): InventoryImportResult {
   const products = existingProducts.map((product) => ({ ...product }))
   const lots = existingLots.map((lot) => ({
@@ -595,7 +598,11 @@ export function applyInventoryImport(
       if (record.lotTotalSellingValue !== undefined) matchingLot.totalSellingValue = record.lotTotalSellingValue
       if (record.purchaseDate) matchingLot.purchaseDate = record.purchaseDate
       if (record.grnNumber) matchingLot.grnNumber = record.grnNumber
-      if (record.supplierName) matchingLot.supplierName = record.supplierName
+      if (record.supplierName) {
+        matchingLot.supplierName = record.supplierName
+        const supplierId = supplierIdByName.get(record.supplierName.trim().toLowerCase())
+        if (supplierId) matchingLot.supplierId = supplierId
+      }
       if (record.mrp !== undefined) matchingLot.mrp = record.mrp
       if (record.bonusQuantity !== undefined) matchingLot.bonusQuantity = record.bonusQuantity
       if (record.purchaseQuantity !== undefined) matchingLot.purchaseQuantity = record.purchaseQuantity
@@ -620,6 +627,9 @@ export function applyInventoryImport(
         ...(record.purchaseDate ? { purchaseDate: record.purchaseDate } : {}),
         ...(record.grnNumber ? { grnNumber: record.grnNumber } : {}),
         ...(record.supplierName ? { supplierName: record.supplierName } : {}),
+        ...(record.supplierName && supplierIdByName.get(record.supplierName.trim().toLowerCase())
+          ? { supplierId: supplierIdByName.get(record.supplierName.trim().toLowerCase()) }
+          : {}),
         ...(record.mrp === undefined ? {} : { mrp: record.mrp }),
         ...(record.bonusQuantity === undefined ? {} : { bonusQuantity: record.bonusQuantity }),
         ...(record.purchaseQuantity === undefined ? {} : { purchaseQuantity: record.purchaseQuantity }),
