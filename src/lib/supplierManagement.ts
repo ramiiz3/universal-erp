@@ -110,7 +110,7 @@ export const SUPPLIER_EXPORT_HEADERS = [
 ] as const
 
 function normalizeSupplierHeader(value: unknown): string {
-  return String(value ?? "").trim().toLowerCase().replace(/[\\s_-]+/g, " ").replace(/[^a-z0-9 ]/g, "")
+  return String(value ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ").replace(/[^a-z0-9 ]/g, "")
 }
 
 /** Parse supplier CSV/XLSX rows using common supplier-column aliases. */
@@ -248,6 +248,6 @@ export function buildSupplierExportRows(suppliers: readonly Supplier[]): (string
 export function supplierRowsToCsv(rows: (string | number)[][]): string {
   return rows.map((row) => row.map((cell) => {
     const value = String(cell ?? "")
-    return /[",\\r\\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
-  }).join(",")).join("\\r\\n")
+    return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value
+  }).join(",")).join("\r\n")
 }
