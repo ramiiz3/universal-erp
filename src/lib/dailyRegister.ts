@@ -267,7 +267,8 @@ export function closeDailyRegisterSession(input: {
   now?: Date
 }): DailyRegisterSession {
   if (input.session.status === "CLOSED") return input.session
-  const expectedCash = validateDailyRegisterMoney(input.summary.expectedCash, "Expected closing cash")
+  const expectedCash = roundMoney(input.summary.expectedCash)
+  if (!Number.isFinite(expectedCash)) throw new Error("Expected closing cash must be a finite amount.")
   const countedCash = input.countedCash === undefined
     ? undefined
     : validateDailyRegisterMoney(input.countedCash, "Counted closing cash")
@@ -298,7 +299,13 @@ export function getCarriedForwardCash(
     .sort((a, b) => b.businessDate.localeCompare(a.businessDate))[0]
   if (!prior) return validateDailyRegisterMoney(fallback, "Opening cash")
   if (prior.countedCash !== undefined) return validateDailyRegisterMoney(prior.countedCash, "Previous counted closing cash")
-  if (prior.expectedCash !== undefined) return validateDailyRegisterMoney(prior.expectedCash, "Previous expected closing cash")
+  if (prior.expectedCash !== undefined) {
+    // Physical opening cash cannot be negative. Carry a zero float forward when
+    // the prior day's calculated drawer balance was negative, while retaining
+    // the negative expected close and discrepancy in the closed day record.
+    if (!Number.isFinite(prior.expectedCash)) return validateDailyRegisterMoney(fallback, "Opening cash")
+    return validateDailyRegisterMoney(Math.max(0, prior.expectedCash), "Previous expected closing cash")
+  }
   return validateDailyRegisterMoney(fallback, "Opening cash")
 }
  
