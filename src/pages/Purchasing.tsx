@@ -172,7 +172,6 @@ export default function Purchasing() {
         purchaseDate,
         grnNumber,
         settlementType,
-        settlementType,
         bonusQuantity,
         mrp,
         barcode,
@@ -217,6 +216,7 @@ export default function Purchasing() {
         supplierInvoice,
         purchaseDate,
         grnNumber,
+        settlementType,
         bonusQuantity,
         mrp,
         barcode,
@@ -1268,7 +1268,8 @@ export default function Purchasing() {
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                     <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500">Purchase Details</p>
                     <p className="mt-2 text-sm text-slate-700">Date: {formatDate(selectedPurchase.createdAt)}</p>
-                    <p className="mt-1 text-sm text-slate-700">Status: {selectedPurchase.status}</p>\n                    <p className="mt-1 text-sm text-slate-700">Settlement: {selectedPurchase.settlementType ?? "Not recorded"} · Paid: {formatCurrency(selectedPurchase.paidAmount ?? 0)} · Outstanding: {formatCurrency(selectedPurchase.outstandingAmount ?? 0)}</p>
+                    <p className="mt-1 text-sm text-slate-700">Status: {selectedPurchase.status}</p>
+                    <p className="mt-1 text-sm text-slate-700">Settlement: {selectedPurchase.settlementType ?? "Not recorded"} · Paid: {formatCurrency(selectedPurchase.paidAmount ?? 0)} · Outstanding: {formatCurrency(selectedPurchase.outstandingAmount ?? 0)}</p>
                   </div>
                 </div>
 
