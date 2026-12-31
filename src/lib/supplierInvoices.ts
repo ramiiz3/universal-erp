@@ -41,6 +41,8 @@ export type SupplierInvoicePurchaseSource = {
   purchaseOrderId?: string
   purchaseOrderNumber?: string
   total: number
+  settlementType?: "Cash" | "Card" | "Credit" | "Consignment"
+  outstandingAmount?: number
 }
 
 export type SupplierInvoiceSupplierSource = {
@@ -129,6 +131,12 @@ export function buildSupplierInvoice(
       ? purchase.supplierId === supplier.id
       : purchase.supplierName.trim().toLocaleLowerCase() === supplier.name.trim().toLocaleLowerCase()
     if (!sameSupplier) throw new Error(`Purchase ${purchase.purchaseNumber} belongs to a different supplier.`)
+    if (purchase.settlementType && purchase.settlementType !== "Credit") {
+      throw new Error(`Purchase ${purchase.purchaseNumber} was settled as ${purchase.settlementType} and cannot be added to an accounts-payable invoice.`)
+    }
+    if (purchase.outstandingAmount !== undefined && purchase.outstandingAmount <= 0) {
+      throw new Error(`Purchase ${purchase.purchaseNumber} has no outstanding supplier balance.`)
+    }
     if (existing.some((invoice) => invoice.purchaseIds.includes(purchase.id))) {
       throw new Error(`Purchase ${purchase.purchaseNumber} is already linked to a supplier invoice.`)
     }
