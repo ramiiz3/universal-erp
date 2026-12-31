@@ -3072,6 +3072,7 @@ export function ERPProvider({
   }
 
   function addDailyCashMovement(input: {
+    assertCurrentBusinessDayOpen()
     businessDate?: string
     kind: DailyCashMovementKind
     category: string
@@ -3152,6 +3153,7 @@ export function ERPProvider({
   }
 
   function recordSupplierInvoicePayment(id: string, input: RecordSupplierInvoicePaymentInput) {
+    assertCurrentBusinessDayOpen()
     const current = (store.supplierInvoices ?? []).find((item) => item.id === id)
     if (!current) throw new Error("Supplier invoice not found.")
     const updated = applySupplierInvoicePayment(current, input)
@@ -3163,6 +3165,7 @@ export function ERPProvider({
   }
 
   function createSalesReturn(input: CreateSalesReturnInput): SalesReturn {
+    assertCurrentBusinessDayOpen()
     const sale = store.sales.find((item) => item.id === input.saleId)
     const existingReturns = store.salesReturns ?? []
     const salesReturn = buildSalesReturn(input, sale, store.products, existingReturns)
@@ -3252,6 +3255,7 @@ export function ERPProvider({
   }
 
   function createPurchaseReturn(input: CreatePurchaseReturnInput): PurchaseReturn {
+    assertCurrentBusinessDayOpen()
     const purchase = store.purchases.find((item) => item.id === input.purchaseId)
     const purchaseReturn = buildPurchaseReturn(
       input,
@@ -3331,6 +3335,7 @@ export function ERPProvider({
   }
 
   function recordCustomerPayment(input: RecordCustomerPaymentInput) {
+    assertCurrentBusinessDayOpen()
     const payment = buildCustomerPayment(
       input,
       store.sales,
@@ -4303,6 +4308,41 @@ export function ERPProvider({
 
     return sale
   }
+
+  useEffect(() => {
+    if (!cloudReady || !companyId) return
+
+    const syncBusinessDay = () => {
+      if (document.visibilityState === "hidden") return
+      try {
+        ensureDailyRegisterOpen(getBusinessDate(), "System")
+      } catch {
+        // The register page exposes a visible validation message. Do not
+        // interrupt sales or cloud hydration with a background alert.
+      }
+    }
+
+    syncBusinessDay()
+    window.addEventListener("focus", syncBusinessDay)
+    document.addEventListener("visibilitychange", syncBusinessDay)
+    const intervalId = window.setInterval(syncBusinessDay, 30_000)
+
+    return () => {
+      window.clearInterval(intervalId)
+      window.removeEventListener("focus", syncBusinessDay)
+      document.removeEventListener("visibilitychange", syncBusinessDay)
+    }
+  }, [
+    cloudReady,
+    companyId,
+    store.dailyRegisters,
+    store.sales,
+    store.purchases,
+    store.customerPayments,
+    store.salesReturns,
+    store.supplierInvoices,
+    store.dailyCashMovements,
+  ])
 
   if (loadResult.error) {
     return (
