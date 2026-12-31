@@ -13,6 +13,7 @@ const sample = {
   supplierInvoice: "INV-1",
   purchaseDate: "2026-11-20",
   grnNumber: "GRN-001",
+  settlementType: "Credit" as const,
   bonusQuantity: "0",
   mrp: "8",
   barcode: "",
