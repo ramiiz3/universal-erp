@@ -178,6 +178,8 @@ export type InventoryLot = {
   actualPurchasePrice?: number
   warehouseId?: string
   locationId?: string | null
+  /** Goods received on consignment are tracked separately from owned stock purchases. */
+  consignment?: boolean
 }
 
 export type InventoryMovement = {
@@ -2940,6 +2942,27 @@ export function ERPProvider({
     })
   }
 
+  function importSuppliers(records: SupplierImportRecord[]) {
+    if (!records.length) throw new Error("Choose at least one supplier to import.")
+    const merged = mergeImportedSuppliers(store.suppliers ?? [], records)
+    if (merged.invalidRows.length) {
+      throw new Error(merged.invalidRows.map((item) => `Row ${item.rowNumber}: ${item.message}`).join(" "))
+    }
+    const byName = new Map(merged.suppliers.map((supplier) => [supplier.name.trim().toLowerCase(), supplier.id]))
+    const inventoryLots = (store.inventoryLots ?? []).map((lot) => {
+      if (lot.supplierId || !lot.supplierName) return lot
+      const supplierId = byName.get(lot.supplierName.trim().toLowerCase())
+      return supplierId ? { ...lot, supplierId } : lot
+    })
+    const purchases = (store.purchases ?? []).map((purchase) => {
+      if (purchase.supplierId) return purchase
+      const supplierId = byName.get(purchase.supplierName.trim().toLowerCase())
+      return supplierId ? { ...purchase, supplierId } : purchase
+    })
+    persistStore({ ...store, suppliers: merged.suppliers, inventoryLots, purchases })
+    return { created: merged.created, updated: merged.updated }
+  }
+
   function createSupplierInvoice(input: CreateSupplierInvoiceInput) {
     const invoice = buildSupplierInvoice(
       input,
@@ -3025,6 +3048,7 @@ export function ERPProvider({
     category: string
     amount: number
     note?: string
+    paymentMethod?: PaymentMethod
   }) {
     if (input.kind !== "IN" && input.kind !== "OUT") {
       throw new Error("Choose cash received or cash paid out.")
@@ -3048,6 +3072,7 @@ export function ERPProvider({
       amount,
       note,
       createdAt: now.toISOString(),
+      paymentMethod: input.paymentMethod ?? "Cash",
     }
     persistStore({
       ...store,
@@ -4350,6 +4375,7 @@ export function ERPProvider({
         createSupplier,
         updateSupplier,
         deleteSupplier,
+        importSuppliers,
         supplierInvoices: store.supplierInvoices ?? [],
         createSupplierInvoice,
         recordSupplierInvoicePayment,
@@ -4369,6 +4395,8 @@ export function ERPProvider({
         cancelStockTransfer,
         stockCounts: store.stockCounts ?? [],
         dailyRegisters: store.dailyRegisters ?? [],
+        ensureDailyRegisterOpen,
+        closeDailyRegister,
         dailyCashMovements: store.dailyCashMovements ?? [],
         addDailyCashMovement,
         saveDailyCashReconciliation,
