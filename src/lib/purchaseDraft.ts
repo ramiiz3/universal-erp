@@ -25,6 +25,7 @@ export type PurchaseDraft = {
   supplierInvoice: string
   purchaseDate: string
   grnNumber: string
+  settlementType: "Cash" | "Card" | "Credit" | "Consignment"
   bonusQuantity: string
   mrp: string
   barcode: string
@@ -60,6 +61,7 @@ export function loadPurchaseDraft(): PurchaseDraft | null {
       supplierInvoice: typeof value.supplierInvoice === "string" ? value.supplierInvoice : "",
       purchaseDate: typeof value.purchaseDate === "string" ? value.purchaseDate : new Date().toISOString().slice(0, 10),
       grnNumber: typeof value.grnNumber === "string" ? value.grnNumber : "",
+      settlementType: value.settlementType === "Cash" || value.settlementType === "Card" || value.settlementType === "Consignment" ? value.settlementType : "Credit",
       bonusQuantity: typeof value.bonusQuantity === "string" ? value.bonusQuantity : "0",
       mrp: typeof value.mrp === "string" ? value.mrp : "",
       barcode: typeof value.barcode === "string" ? value.barcode : "",
@@ -107,6 +109,7 @@ export function setPurchaseDraftMinimized(minimized: boolean) {
     supplierInvoice: draft.supplierInvoice,
     purchaseDate: draft.purchaseDate,
     grnNumber: draft.grnNumber,
+    settlementType: draft.settlementType,
     bonusQuantity: draft.bonusQuantity,
     mrp: draft.mrp,
     barcode: draft.barcode,
