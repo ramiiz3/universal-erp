@@ -172,6 +172,7 @@ export default function Purchasing() {
         purchaseDate,
         grnNumber,
         settlementType,
+        settlementType,
         bonusQuantity,
         mrp,
         barcode,
