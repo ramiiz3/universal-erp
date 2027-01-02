@@ -16,8 +16,9 @@ import {
   X,
 } from "lucide-react"
 import { BrowserMultiFormatReader } from "@zxing/browser"
-import { useERP, type CardPaymentOption, type PaymentMethod, type Product } from "../context/ERPContext"
-import { reservePendingThermalPrintWindow, closePendingThermalPrintWindow } from "../lib/pendingThermalPrintWindow"
+import { useERP, type CardPaymentOption, type PaymentMethod, type Sale, type Product } from "../context/ERPContext"
+import { ThermalInvoice80 } from "./Invoices"
+import { printThermalReceipt } from "../lib/pendingThermalPrintWindow"
 import { getERPSettings } from "../lib/erpSettings"
 import {
   allocateSaleLots,
@@ -158,7 +159,13 @@ export default function POS() {
   const [discount, setDiscount] = useState("")
   const [cashTendered, setCashTendered] = useState("")
   const [error, setError] = useState("")
-  const [successInvoice, setSuccessInvoice] = useState("")
+  const [savedSale, setSavedSale] = useState<Sale | null>(null)
+  const lastPrinted = useRef<Sale | null>(null)
+  useEffect(() => {
+    if (!savedSale || lastPrinted.current === savedSale) return
+    lastPrinted.current = savedSale
+    printThermalReceipt("80mm", savedSale.invoiceNumber)
+  }, [savedSale])
   const [cameraOpen, setCameraOpen] = useState(false)
   const [uomPickerLineId, setUomPickerLineId] = useState<string | null>(null)
 
@@ -677,11 +684,6 @@ export default function POS() {
       }
     }
 
-    // Reserve the thermal print window during the checkout click.
-    // This avoids popup blockers when the saved invoice opens.
-    const reservedPrintWindow = window.open("", "_blank")
-    reservePendingThermalPrintWindow(reservedPrintWindow)
-
     try {
       const sale = completeSale({
         warehouseId,
@@ -704,15 +706,9 @@ export default function POS() {
         discount: Number(discount) || 0,
       })
 
-      setSuccessInvoice(sale.invoiceNumber)
+      setSavedSale(sale)
       clearSale()
-
-      // Sale is saved before opening its printable A4 invoice.
-      navigate(
-        `/invoices/${encodeURIComponent(sale.invoiceNumber)}?autoprint=1`,
-      )
     } catch (saleError) {
-      closePendingThermalPrintWindow()
       setError(
         saleError instanceof Error
           ? saleError.message
@@ -1363,7 +1359,7 @@ export default function POS() {
               disabled={cart.length === 0 || saleAllocationPreview.unallocated.length > 0 || enabledPaymentOptions.length === 0}
               className="pos-complete-sale mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-xl text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <CheckCircle2 className="h-5 w-5" /> Complete Sale & Generate Invoice
+              <CheckCircle2 className="h-5 w-5" /> Complete Sale & Print Invoice
             </button>
           </div>
         </section>
@@ -1410,8 +1406,8 @@ export default function POS() {
         </div>
       )}
 
-      {successInvoice && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+      {savedSale && (
+        <div role="dialog" aria-modal="true" aria-label="Sale completed" className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl bg-white p-7 text-center shadow-2xl">
             <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-50">
               <CheckCircle2 className="h-7 w-7 text-emerald-600" />
@@ -1430,15 +1426,20 @@ export default function POS() {
                 Invoice Number
               </p>
               <p className="mt-1 text-lg font-semibold text-slate-900">
-                {successInvoice}
+                {savedSale.invoiceNumber}
               </p>
             </div>
 
+            <div hidden><ThermalInvoice80 sale={savedSale} /></div>
+            <button type="button" onClick={() => printThermalReceipt("80mm", savedSale.invoiceNumber)}
+              className="mt-4 w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-semibold text-white">
+              Reprint invoice · 80 mm
+            </button>
             <div className="mt-6 grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => {
-                  setSuccessInvoice("")
+                  setSavedSale(null)
                   clearSale()
                 }}
                 className="h-11 rounded-xl border border-slate-200 text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -1449,12 +1450,12 @@ export default function POS() {
               <button
                 type="button"
                 onClick={() => {
-                  setSuccessInvoice("")
-                  navigate("/sales")
+                  setSavedSale(null)
+                  navigate("/invoices/" + encodeURIComponent(savedSale.invoiceNumber))
                 }}
                 className="h-11 rounded-xl bg-slate-900 text-sm font-medium text-white hover:bg-slate-800"
               >
-                View Sales
+                View Invoice
               </button>
             </div>
           </div>

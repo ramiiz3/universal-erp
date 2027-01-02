@@ -41,6 +41,7 @@ describe("warehouse-scoped FEFO allocation", () => {
     const result = allocateSaleLots(
       [{ product, quantity: 3, warehouseId: "WH-A" }],
       lots,
+      new Date("2025-12-01T12:00:00Z"), // Both warehouses have unexpired stock.
     )
 
     expect(result.unallocated).toEqual([])

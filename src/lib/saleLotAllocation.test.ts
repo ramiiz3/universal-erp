@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest"
 import type { InventoryLot, Product } from "../context/ERPContext"
 import {
   allocateSaleLots,
@@ -41,6 +41,9 @@ const lots: InventoryLot[] = [
 ]
 
 describe("sale lot allocation", () => {
+  // Keep the test sale before the fixture expiry dates regardless of the CI date.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-01T12:00:00Z")) })
+  afterEach(() => { vi.useRealTimers() })
   it("splits partial lot quantities and uses each allocated lot's price and cost", () => {
     const result = allocateSaleLots(
       [{ product, quantity: 3, unitPrice: product.sellingPrice }],

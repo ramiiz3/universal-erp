@@ -1,3 +1,5 @@
+import { pickFolder, saveSupplierPdf, type SupplierCopy } from "../lib/purchasePdf"
+import { PurchaseSearch } from "../components/PurchaseSearch"
 import { resolveBarcode } from "../lib/productBarcode"
 import PurchasePayment from "../components/PurchasePayment"
 import { unsetTerms } from "../lib/purchaseSettlement"
@@ -6,6 +8,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useLocation, useNavigate } from "react-router-dom"
 import type { FormEvent } from "react"
 import {
+  Download,
   Eye,
   PackagePlus,
   Plus,
@@ -88,6 +91,51 @@ export default function Purchasing() {
   const [successNumber, setSuccessNumber] = useState("")
   const [selectedPurchase, setSelectedPurchase] = useState<Purchase | null>(null)
 
+  const [folder, setFolder] = useState<FileSystemDirectoryHandle | null>(null)
+  const [pdfMessage, setPdfMessage] = useState("")
+  const [savingPdf, setSavingPdf] = useState(false)
+  const pdfStatus = pdfMessage && <p role="status" className="my-2 break-words rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900">{pdfMessage}</p>
+
+  async function chooseFolder() {
+    if (!pickFolder) return
+    try {
+      const dir = await pickFolder({id:"purchase-pdfs",mode:"readwrite",startIn:"desktop"})
+      setFolder(dir)
+      setPdfMessage("Purchases will save to "+dir.name+" while this page is open.")
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        setFolder(null)
+        setPdfMessage("Cannot access that folder. Using browser downloads.")
+      }
+    }
+  }
+
+  async function exportCopy(copy: SupplierCopy) {
+    setSavingPdf(true)
+    setPdfMessage("Preparing supplier PDF…")
+    try {
+      setPdfMessage(await saveSupplierPdf(copy, folder))
+    } catch {
+      setPdfMessage("PDF could not be saved. Retry the PDF without receiving the purchase again.")
+    } finally {
+      setSavingPdf(false)
+    }
+  }
+
+  function receiptPdf(purchase: Purchase) {
+    void exportCopy({...purchase, date:purchase.createdAt.slice(0,10)})
+  }
+
+  function requestPdf() {
+    const supplier = suppliers.find(s => s.id === supplierId && s.status === "Active")
+    if (!supplier || !lines.length || !purchaseDate) {
+      setPdfMessage("Choose a supplier and date and add at least one product first.")
+      return
+    }
+    void exportCopy({supplierName:supplier.name, date:purchaseDate, supplierInvoice:"",
+      paymentMethod:terms.method || undefined, items:lines})
+  }
+
   const [warehouseId, setWarehouseId] = useState(
     () => (
       initialPurchaseDraft?.warehouseId && warehouses.some((item) => item.id === initialPurchaseDraft.warehouseId && item.active)
@@ -166,6 +214,7 @@ export default function Purchasing() {
   function openForm() {
     clearPurchaseDraft()
     resetForm()
+    setPdfMessage("")
     setShowForm(true)
   }
 
@@ -244,6 +293,7 @@ export default function Purchasing() {
   function selectProduct(productId: string) {
     setSelectedProductId(productId)
     setSelectedPackageId("")
+    if (!productId) { setPurchasePrice(""); setMrp(""); return }
 
     const product = products.find(
       (item) => item.id === productId,
@@ -385,16 +435,6 @@ export default function Purchasing() {
       return
     }
 
-    if (!batch.trim()) {
-      setError("Batch number is required.")
-      return
-    }
-
-    if (!expiry) {
-      setError("Expiry date is required.")
-      return
-    }
-
     const newLine: PurchaseLine = {
       id: `LINE-${Date.now()}`,
       productId: product.id,
@@ -426,6 +466,7 @@ export default function Purchasing() {
     setExpiry("")
     setBarcode("")
     setSelectedProductId("")
+    setSelectedPackageId("")
     setPurchasePrice("")
   }
 
@@ -462,6 +503,9 @@ export default function Purchasing() {
     }
 
     try {
+      if (lines.some(line => !line.batch.trim() || !line.expiry)) {
+        throw new Error("Fill in each batch and expiry before receiving stock. You can still save a supplier request PDF.")
+      }
       if (!terms.method) throw new Error("Choose a purchase payment type.")
       const purchase = createPurchase({
         paymentMethod: terms.method,
@@ -480,12 +524,13 @@ export default function Purchasing() {
           mrp: line.mrp,
           purchasePrice: line.purchasePrice,
           packageId: line.packageId,
-          batch: line.batch,
+          batch: line.batch.trim(),
           expiry: line.expiry,
         })),
       })
 
       setSuccessNumber(purchase.purchaseNumber)
+      receiptPdf(purchase)
       clearPurchaseDraft()
       setShowForm(false)
       resetForm()
@@ -525,6 +570,7 @@ export default function Purchasing() {
           </button>
         </div>
 
+        {!showForm && !selectedPurchase && !successNumber && pdfStatus}
         <div className="grid gap-4 md:grid-cols-3">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-sm text-slate-500">
@@ -680,6 +726,10 @@ export default function Purchasing() {
                           View
                         </button>
 
+                        <button type="button" disabled={savingPdf} onClick={() => receiptPdf(purchase)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 px-2.5 py-1.5 text-xs font-semibold text-emerald-700">
+                          <Download size={14}/> PDF
+                        </button>
                         <button
                           type="button"
                           onClick={() => printPurchase(purchase)}
@@ -727,7 +777,7 @@ export default function Purchasing() {
                 </h2>
 
                 <p className="mt-1 text-xs text-slate-500">
-                  Received stock will immediately become available in Inventory and POS.
+                  Save a request PDF to email your supplier. Receive only when stock arrives.
                 </p>
               </div>
 
@@ -753,15 +803,14 @@ export default function Purchasing() {
             </div>
 
             <form
+              onKeyDown={e => {
+                if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault()
+              }}
               onSubmit={handleSubmit}
               className="flex min-h-0 flex-1 flex-col"
             >
               <div className="min-h-0 flex-1 overflow-y-auto p-5">
-                {error && (
-                  <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-                    {error}
-                  </div>
-                )}
+
 
                 <div className="grid gap-4 md:grid-cols-2">
                   <PurchasePayment terms={terms} onChange={setTerms} date={purchaseDate} />
@@ -903,7 +952,15 @@ export default function Purchasing() {
                     </h3>
                   </div>
 
-                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(140px,1.1fr)_minmax(170px,1.2fr)_130px_80px_90px_100px_100px_130px_130px_auto]">
+                  <PurchaseSearch warehouseId={warehouseId} selectedId={selectedProductId}
+                    select={(id, pack) => {
+                      setError("")
+                      setBarcode("")
+                      selectProduct(id)
+                      if (pack) selectPackage(pack,id)
+                    }} />
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+
                     <input
                       value={barcode}
                       onChange={(event) =>
@@ -918,27 +975,6 @@ export default function Purchasing() {
                       placeholder="Scan barcode"
                       className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                     />
-
-                    <select
-                      value={selectedProductId}
-                      onChange={(event) =>
-                        selectProduct(event.target.value)
-                      }
-                      className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                    >
-                      <option value="">
-                        Select product
-                      </option>
-
-                      {products.filter((product) => product.status !== "INACTIVE" && product.status !== "DISCONTINUED").map((product) => (
-                        <option
-                          key={product.id}
-                          value={product.id}
-                        >
-                          {product.name} — {product.barcode}
-                        </option>
-                      ))}
-                    </select>
 
                     <select
                       value={selectedPackageId}
@@ -1012,12 +1048,13 @@ export default function Purchasing() {
                       onChange={(event) =>
                         setBatch(event.target.value)
                       }
-                      placeholder="Batch"
+                      placeholder="Batch on receipt"
                       className="h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm uppercase outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                     />
 
                     <input
                       type="date"
+                      aria-label="Expiry on receipt"
                       value={expiry}
                       onChange={(event) =>
                         setExpiry(event.target.value)
@@ -1095,11 +1132,15 @@ export default function Purchasing() {
                             </td>
 
                             <td className="px-4 py-3 text-sm text-slate-700">
-                              {line.batch}
+                              <input aria-label={"Batch for "+line.name} value={line.batch} placeholder="On receipt"
+                                className="w-28 rounded-lg border border-slate-200 p-2 uppercase"
+                                onChange={e=>setLines(lines.map(row=>row.id===line.id ? {...row,batch:e.target.value.toUpperCase()} : row))} />
                             </td>
 
                             <td className="px-4 py-3 text-sm text-slate-700">
-                              {line.expiry}
+                              <input type="date" aria-label={"Expiry for "+line.name} value={line.expiry}
+                                className="rounded-lg border border-slate-200 p-2"
+                                onChange={e=>setLines(lines.map(row=>row.id===line.id ? {...row,expiry:e.target.value} : row))} />
                             </td>
 
                             <td className="px-4 py-3 text-right text-sm font-medium text-slate-700">
@@ -1180,7 +1221,20 @@ export default function Purchasing() {
                 </div>
               </div>
 
-              <div className="flex flex-col-reverse gap-3 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:flex-row sm:justify-end">
+              <div className="border-t border-slate-200 bg-slate-50 px-5 py-3">
+                {pdfStatus}
+                {error && <p role="alert" className="mb-2 text-sm text-red-700">{error}</p>}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="mr-auto text-xs text-slate-600">
+                  {pickFolder && <button type="button" onClick={chooseFolder} className="block font-semibold text-emerald-800 underline">
+                    {folder ? "Change PDF folder · "+folder.name : "Choose PDF folder on Desktop"}
+                  </button>}
+                  {folder ? "Applies while Purchasing is open." : "PDFs use browser downloads."}
+                </div>
+                <button type="button" disabled={savingPdf || !lines.length} onClick={requestPdf}
+                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-emerald-300 bg-white px-4 text-sm font-semibold text-emerald-800 disabled:opacity-50">
+                  <Download size={16}/> Supplier request PDF
+                </button>
                 <button
                   type="button"
                   onClick={discardPurchaseDraft}
@@ -1196,6 +1250,7 @@ export default function Purchasing() {
                 >
                   Receive Purchase
                 </button>
+                </div>
               </div>
             </form>
           </div>
@@ -1339,9 +1394,14 @@ export default function Purchasing() {
               </p>
             </div>
 
+            {pdfStatus}
+            <button type="button" disabled={savingPdf} onClick={() => {
+              const purchase = purchases.find(item => item.purchaseNumber === successNumber)
+              if (purchase) receiptPdf(purchase)
+            }} className="mt-2 text-sm font-semibold text-emerald-700 underline">Save another PDF copy</button>
             <button
               type="button"
-              onClick={() => setSuccessNumber("")}
+              onClick={() => {setSuccessNumber(""); setPdfMessage("")}}
               className="mt-6 h-11 w-full rounded-xl bg-slate-900 text-sm font-semibold text-white hover:bg-slate-800"
             >
               Done
